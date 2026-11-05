@@ -7,6 +7,11 @@ const uint8_t IR_PINS[IR_COUNT] = {
     28, 29                               // port 15 - 16
 };
 uint16_t irValue[IR_COUNT];
+uint16_t irSamples = 0;
+
+// About 2 ball pulse cycles (roughly 833 us each), so every window contains at
+// least one full burst wherever it starts.
+static const uint32_t IR_WINDOW_US = 1667;
 
 uint16_t lsRaw[32];
 uint16_t avg_ls[32];
@@ -34,15 +39,17 @@ void core_sense_init() {
     }
 }
 
-// Count LOW samples on each sensor over 1 ms (one ball pulse cycle is ~833 us)
+// Count LOW samples on each sensor over about 2 ball pulse cycles
 void update_ball_sensor() {
     for (int i = 0; i < IR_COUNT; i++) irValue[i] = 0;
+    irSamples = 0;
 
     uint32_t start = micros();
-    while (micros() - start < 1000) {
+    while (micros() - start < IR_WINDOW_US) {
         for (int i = 0; i < IR_COUNT; i++) {
             if (digitalRead(IR_PINS[i]) == LOW) irValue[i]++;
         }
+        irSamples++;
     }
 }
 

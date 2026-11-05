@@ -5,8 +5,8 @@
 #define LINE_SCAN_BUTTON 36
 
 // 16 IR ports, port N is index N-1
-// odd ports  (1,3,..,15): TSOP4038 -> far
-// even ports (2,4,..,16): TSSP     -> near
+// odd ports  (1,3,..,15): TSSP4038 -> far
+// even ports (2,4,..,16): TSOP4840 -> near
 #define IR_COUNT 16
 #define LS_BRIGHTNESS 24
 
@@ -21,6 +21,7 @@
 
 extern const uint8_t IR_PINS[IR_COUNT];
 extern uint16_t irValue[IR_COUNT]; // higher = ball closer
+extern uint16_t irSamples;         // samples per sensor behind the current irValue
 
 extern uint16_t lsRaw[32];    // last analog reading per line sensor channel
 extern uint16_t avg_ls[32];   // threshold per line sensor channel
