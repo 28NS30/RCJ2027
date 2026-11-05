@@ -14,6 +14,7 @@ struct Frame {
   float y;
   float weight;
   uint8_t active;
+  float time[IR_COUNT];  // fraction of the window each port saw the ball
 };
 
 struct Ball {
@@ -32,11 +33,12 @@ uint8_t frameIndex = 0;
 // the ball, because a sensor facing the ball tends to hold on for longer.
 void updateFrame() {
   const float minCount = ACTIVE_SAMPLE_FRACTION * irSamples;
-  Frame frame = {0.0f, 0.0f, 0.0f, 0};
+  Frame frame = {0.0f, 0.0f, 0.0f, 0, {}};
   for (int i = 0; i < IR_COUNT; i++) {
+    frame.time[i] = static_cast<float>(irValue[i]) / irSamples;
     if (irValue[i] <= minCount) continue;
     const float angle = 2.0f * kPi * i / IR_COUNT;
-    const float weight = static_cast<float>(irValue[i]) / irSamples;
+    const float weight = frame.time[i];
     frame.x += weight * cosf(angle);
     frame.y += weight * sinf(angle);
     frame.weight += weight;
@@ -92,6 +94,30 @@ void printBall(const Ball& ball) {
   Serial.printf("BALL: direction=%.1f deg confidence=%.2f dist=%.0f cm signal=%.3f\n",
                 ball.angleDegrees, ball.confidence, ball.distanceCm, ball.signal);
 }
+
+// For tools/record_ball.py. Per port 1-16: c = counts from the latest window
+// (out of s samples), on = percent of recent windows that saw the ball,
+// t = mean fraction of the window seeing the ball, in thousandths.
+void printRaw() {
+  const float minTime = ACTIVE_SAMPLE_FRACTION;
+  Serial.printf("RAW: s=%u c=", irSamples);
+  for (int i = 0; i < IR_COUNT; i++) {
+    Serial.printf(i ? ",%u" : "%u", irValue[i]);
+  }
+  Serial.print(" on=");
+  for (int i = 0; i < IR_COUNT; i++) {
+    int on = 0;
+    for (const Frame& frame : frames) on += frame.time[i] > minTime;
+    Serial.printf(i ? ",%d" : "%d", 100 * on / FRAME_COUNT);
+  }
+  Serial.print(" t=");
+  for (int i = 0; i < IR_COUNT; i++) {
+    float total = 0.0f;
+    for (const Frame& frame : frames) total += frame.time[i];
+    Serial.printf(i ? ",%d" : "%d", static_cast<int>(1000.0f * total / FRAME_COUNT));
+  }
+  Serial.println();
+}
 }  // namespace
 
 void setup() {
@@ -117,6 +143,7 @@ void loop() {
   if (!scanning && millis() - lastPrint >= 100) {
     lastPrint = millis();
     printBall(estimateBall());
+    printRaw();
 
     /*
     Serial.print("LINE:");
