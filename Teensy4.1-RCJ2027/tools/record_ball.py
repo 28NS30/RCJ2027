@@ -27,8 +27,25 @@ CAPTURE_SECONDS = 5
 RECORDINGS = PROJECT / "tools" / "recordings"
 
 
-def read_raw_lines(link, seconds):
+SETTLE_SECONDS = 0.5  # lets the robot's 50 ms average and your hands settle
+
+
+def drain(link):
+    """Throws away readings that queued up while waiting at the prompt. Stops
+    once a read has to wait for new data, which means the backlog is gone."""
     link.reset_input_buffer()
+    while True:
+        start = time.time()
+        link.readline()
+        if time.time() - start > 0.03:
+            return
+
+
+def read_raw_lines(link, seconds):
+    drain(link)
+    settle_end = time.time() + SETTLE_SECONDS
+    while time.time() < settle_end:
+        link.readline()
     lines = []
     end = time.time() + seconds
     while time.time() < end:

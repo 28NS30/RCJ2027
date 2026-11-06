@@ -24,6 +24,9 @@ EVEN_ANGLES = [i * 360.0 / IR_COUNT for i in range(IR_COUNT)]
 REAL_ANGLES = EVEN_ANGLES[:3] + [90.0, 90.0, 90.0] + EVEN_ANGLES[6:]
 
 RAW = re.compile(r"RAW: s=(\d+) c=([\d,]+) on=([\d,]+) t=([\d,]+)")
+# Only the last readings of each capture are used. Older recordings also
+# contain readings that queued up while the robot was being moved.
+LIVE_READINGS = 45
 
 
 def parse(line):
@@ -390,7 +393,7 @@ def main():
     captures = []
     for line in args.recording.read_text().splitlines():
         record = json.loads(line)
-        rows = [p for p in map(parse, record["raw"]) if p]
+        rows = [p for p in map(parse, record["raw"]) if p][-LIVE_READINGS:]
         if rows:
             captures.append((record.get("part"), record["distance_cm"],
                              record["heading_deg"], rows))

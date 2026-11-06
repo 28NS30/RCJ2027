@@ -8,6 +8,7 @@ constexpr float kPi = 3.14159265358979323846f;
 constexpr uint8_t FRAME_COUNT = 30;  // about 50 ms of sensor updates
 constexpr float ACTIVE_SAMPLE_FRACTION = 0.03f;  // rejects single-sample glitches
 constexpr float MIN_SIGNAL = 0.02f;
+constexpr float FRONT_DEGREES = 90.0f;  // port 5, in the middle of the forward ports 4-6
 
 struct Frame {
   float x;
@@ -79,7 +80,8 @@ Ball estimateBall() {
   const float signal = static_cast<float>(active) / (IR_COUNT * FRAME_COUNT);
   if (signal < MIN_SIGNAL) return {false, 0.0f, 0.0f, 0.0f, signal};
 
-  float angleDegrees = atan2f(y, x) * 180.0f / kPi;
+  // 0 = straight ahead
+  float angleDegrees = atan2f(y, x) * 180.0f / kPi - FRONT_DEGREES;
   if (angleDegrees < 0.0f) angleDegrees += 360.0f;
   return {true, angleDegrees, sqrtf(x * x + y * y) / weight,
           signalToDistance(signal), signal};
