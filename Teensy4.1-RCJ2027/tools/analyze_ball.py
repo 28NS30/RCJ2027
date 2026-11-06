@@ -193,137 +193,150 @@ def methods():
     return found
 
 
-# ----- Distance by pattern matching
+# ----- Distance from detection time
+#
+# A port that sees the ball directly stays on for longer the closer it is.
+# The 40 kHz ports ignore reflections, so their longest detection time gives
+# distance from about 120 cm in, until they max out. Closer than that, two
+# cues each rise only when the ball really is close: the longest 38 kHz
+# detection time, and more 40 kHz ports seeing the ball. The closer of the two
+# wins, since each one fails at some headings by staying at its far value.
 
-PATTERN_REACH_DEG = 67.5  # ports this close to the ball's direction form the pattern
-SPREAD_FLOOR = 0.03  # stops a perfectly steady feature from dominating
-GRID_STEPS = 10  # estimates tried between each pair of recorded distances
+TIME_STEP = 0.005  # table points closer than this in detection time are merged
+COUNT40_STEP = 0.3  # same, for the number of 40 kHz ports on
 COUNT_STEP = 0.02  # matches MIN_SIGNAL_STEP in tools/calibrate_ball.py
+HEADER = Path(__file__).resolve().parent.parent / "include" / "ball_distance.h"
 
 
-def count_signal(r):
-    """The current firmware's distance signal: fraction of ports on."""
-    return sum(r["on"]) / 100 / IR_COUNT
+def time40(r):
+    """Longest detection time of a 40 kHz port that is on, or None if none are."""
+    times = [r["t"][i] for i in GROUPS[1] if r["on"][i] >= ON_RATE]
+    return max(times) if times else None
 
 
-def features(r, direction):
-    """Per frequency group, from its ports near the ball's direction: the
-    strongest on-rate, the mean on-rate and the longest detection time."""
-    values = []
-    for ports in GROUPS:
-        near = [i for i in ports
-                if abs(angle_diff(REAL_ANGLES[i], direction)) <= PATTERN_REACH_DEG]
-        if not near:
-            values += [0.0, 0.0, 0.0]
-            continue
-        on = [r["on"][i] / 100 for i in near]
-        values += [max(on), statistics.mean(on), max(r["t"][i] for i in near)]
-    return values
+def time38(r):
+    return max(r["t"][i] for i in GROUPS[0])
 
 
-def build_templates(samples):
-    """samples: {distance: [feature lists]} -> {distance: (means, spreads)}"""
-    templates = {}
-    for d, rows in samples.items():
-        columns = list(zip(*rows))
-        templates[d] = ([statistics.mean(c) for c in columns],
-                        [max(SPREAD_FLOOR, statistics.pstdev(c)) for c in columns])
-    return templates
+def count40(r):
+    """Number of 40 kHz ports seeing the ball, counting flicker partly."""
+    return sum(r["on"][i] for i in GROUPS[1]) / 100
 
 
-def match_distance(values, templates):
-    """Tries distances between the recorded ones (in log distance) and returns
-    the best one and its mismatch per feature."""
-    best = None
-    ds = sorted(templates)
-    for near_d, far_d in zip(ds, ds[1:]):
-        (m0, s0), (m1, s1) = templates[near_d], templates[far_d]
-        for step in range(GRID_STEPS + 1):
-            f = step / GRID_STEPS
-            d = math.exp(math.log(near_d) + f * (math.log(far_d) - math.log(near_d)))
-            cost = sum(((x - (a + f * (b - a))) / (sa + f * (sb - sa))) ** 2
-                       for x, a, b, sa, sb in zip(values, m0, m1, s0, s1))
-            if best is None or cost < best[1]:
-                best = (d, cost)
-    return best[0], best[1] / len(values)
-
-
-def count_table(samples):
-    """The current method: mean count signal per distance, keeping only
-    distances where it rises as the ball gets closer."""
+def rising_table(samples, key, step):
+    """samples: {distance: [readings]}. Median value per distance, farthest
+    first, keeping only distances where it rises as the ball gets closer."""
     table = []
-    last = None
     for d in sorted(samples, reverse=True):
-        signal = statistics.mean(samples[d])
-        if last is None or signal >= last + COUNT_STEP:
-            table.append((signal, d))
-            last = signal
+        values = [v for v in map(key, samples[d]) if v is not None]
+        if not values:
+            continue
+        value = statistics.median(values)
+        if not table or value >= table[-1][0] + step:
+            table.append((value, d))
     return table
 
 
-def count_distance(signal, table):
-    """Same as signalToDistance in src/sense.cpp."""
-    if len(table) < 2:
-        return None
-    if signal <= table[0][0]:
+def lookup(value, table):
+    """Straight lines between table points, clamped at both ends. Same as
+    lookupDistance in src/sense.cpp."""
+    if value <= table[0][0]:
         return table[0][1]
-    for (s0, d0), (s1, d1) in zip(table, table[1:]):
-        if signal < s1:
-            return d0 + (d1 - d0) * (signal - s0) / (s1 - s0)
+    for (v0, d0), (v1, d1) in zip(table, table[1:]):
+        if value < v1:
+            return d0 + (d1 - d0) * (value - v0) / (v1 - v0)
     return table[-1][1]
 
 
-def held_out_report(name, part_captures, direction_method):
+def build_time_tables(samples):
+    t40 = rising_table(samples, time40, TIME_STEP)
+    if not t40:
+        return None
+    close = {d: rows for d, rows in samples.items() if d <= t40[-1][1]}
+    return (t40, rising_table(close, time38, TIME_STEP),
+            rising_table(close, count40, COUNT40_STEP))
+
+
+def time_distance(r, tables):
+    """Distance in cm, or None when no 40 kHz port sees the ball (far away)."""
+    t40, t38, c40 = tables
+    value = time40(r)
+    if value is None:
+        return None
+    if value < t40[-1][0]:
+        return lookup(value, t40)
+    close = [lookup(f(r), t) for f, t in ((time38, t38), (count40, c40)) if t]
+    return min(close) if close else t40[-1][1]
+
+
+def count_signal(r):
+    """The old firmware's distance signal: fraction of ports on."""
+    return sum(r["on"]) / 100 / IR_COUNT
+
+
+def held_out_report(samples):
     """Leaves out each inner distance in turn, builds from the rest, and
     estimates the one left out: the real accuracy between recorded marks."""
-    by_distance = defaultdict(list)
-    for cm, _, rows in part_captures:
-        by_distance[cm].append(rows)
-    distances = sorted(by_distance)
+    distances = sorted(samples)
     if len(distances) < 3:
-        print(f"{name}: needs at least 3 distances")
+        print("Needs at least 3 distances ahead")
         return
 
-    def feature_rows(cm):
-        out = []
-        for rows in by_distance[cm]:
-            for r in rows:
-                direction = direction_method(r)
-                if direction is not None:
-                    out.append(features(r, direction))
-        return out
-
-    feature_cache = {cm: feature_rows(cm) for cm in distances}
-    count_cache = {cm: [count_signal(r) for rows in by_distance[cm] for r in rows]
-                   for cm in distances}
-
-    print(f"\n{name}: error when that distance was left out (median, then jitter), cm")
-    print(f"{'actual':>8}  {'count table':>18}  {'pattern match':>18}  {'match quality':>14}")
-    count_errors, match_errors = [], []
+    print("\nAhead: error when that distance was left out (median / jitter), cm")
+    print(f"{'actual':>8}  {'count table':>16}  {'detection time':>16}")
+    errors = {"count": [], "time": []}
     for held in distances[1:-1]:
-        others = [d for d in distances if d != held]
-        table = count_table({d: count_cache[d] for d in others})
-        counts = [e for e in (count_distance(s, table) for s in count_cache[held]) if e is not None]
-        templates = build_templates({d: feature_cache[d] for d in others})
-        matches = [match_distance(v, templates) for v in feature_cache[held]]
+        others = {d: samples[d] for d in distances if d != held}
+        count = rising_table(others, count_signal, COUNT_STEP)
+        tables = build_time_tables(others)
+        cells = []
+        for name, estimate in (
+                ("count", lambda r: lookup(count_signal(r), count) if len(count) > 1 else None),
+                ("time", lambda r: time_distance(r, tables) if tables else None)):
+            values = [e for e in map(estimate, samples[held]) if e is not None]
+            if not values:
+                cells.append(f"{'-':>16}")
+                continue
+            error = statistics.median(values) - held
+            errors[name].append(abs(error))
+            cells.append(f"{error:+7.0f} / {statistics.pstdev(values):5.0f}  ")
+        print(f"{held:>8}  " + "  ".join(cells))
+    if errors["count"] and errors["time"]:
+        print(f"{'mean':>8}  {statistics.mean(errors['count']):>7.0f}{'':>11}"
+              f"{statistics.mean(errors['time']):>7.0f}")
 
-        def cell(estimates, errors):
-            if not estimates:
-                return f"{'-':>18}"
-            error = statistics.median(estimates) - held
-            errors.append(abs(error))
-            jitter = statistics.pstdev(estimates)
-            return f"{error:+8.0f} / {jitter:6.0f}  "
 
-        quality = statistics.median(q for _, q in matches) if matches else float("nan")
-        print(f"{held:>8}  {cell(counts, count_errors)}  "
-              f"{cell([d for d, _ in matches], match_errors)}  {quality:>14.2f}")
-    if count_errors and match_errors:
-        print(f"{'mean':>8}  {statistics.mean(count_errors):>8.0f}{'':>10}  "
-              f"{statistics.mean(match_errors):>8.0f}")
-    print("Match quality: average mismatch per feature, in units of its normal spread.")
-    print("About 1 or below is a good match; much higher means the pattern looks unlike")
-    print("any recorded one.")
+def side_report(tables, side_captures):
+    print("\nAround the robot, using the tables from the ahead captures, cm")
+    print(f"{'actual':>8}  {'heading':>8}  {'estimate':>9}")
+    for cm, heading, rows in side_captures:
+        values = [time_distance(r, tables) for r in rows]
+        known = [v for v in values if v is not None]
+        estimate = f"{statistics.median(known):.0f}" if len(known) >= len(values) / 2 else "far"
+        print(f"{cm:>8}  {heading:>8g}  {estimate:>9}")
+
+
+def write_header(path, tables):
+    t40, t38, c40 = tables
+
+    def rows(table):
+        # An empty table still needs one entry to compile; its count stays 0
+        return "".join(f"    {{{v:.4f}f, {d:.1f}f}},\n" for v, d in table) or "    {0.0f, 0.0f},\n"
+
+    path.write_text(
+        "// Generated by tools/analyze_ball.py --write-header, rerun it instead of editing.\n"
+        "#ifndef BALL_DISTANCE_H\n#define BALL_DISTANCE_H\n#include <stdint.h>\n\n"
+        "struct TimePoint {\n  float time;\n  float distanceCm;\n};\n\n"
+        "// Longest 40 kHz detection time -> distance, farthest first\n"
+        f"constexpr uint8_t TIME40_COUNT = {len(t40)};\n"
+        f"constexpr TimePoint TIME40[] = {{\n{rows(t40)}}};\n\n"
+        "// Once the 40 kHz ports max out: longest 38 kHz detection time -> distance\n"
+        f"constexpr uint8_t TIME38_COUNT = {len(t38)};\n"
+        f"constexpr TimePoint TIME38[] = {{\n{rows(t38)}}};\n\n"
+        "// ...and number of 40 kHz ports on -> distance. The closer answer wins.\n"
+        f"constexpr uint8_t COUNT40_COUNT = {len(c40)};\n"
+        f"constexpr TimePoint COUNT40[] = {{\n{rows(c40)}}};\n"
+        "\n#endif\n")
 
 
 # ----- Report
@@ -388,6 +401,8 @@ def direction_report(with_ball):
 def main():
     parser = argparse.ArgumentParser(description="Compare ball sensing methods")
     parser.add_argument("recording", type=Path)
+    parser.add_argument("--write-header", action="store_true",
+                        help="write include/ball_distance.h from the ahead captures")
     args = parser.parse_args()
 
     captures = []
@@ -400,13 +415,22 @@ def main():
     with_ball = [c for c in captures if c[1] is not None]
     print(f"{len(with_ball)} captures with the ball, {len(captures) - len(with_ball)} without\n")
 
-    direction_method = direction_report(with_ball)
+    direction_report(with_ball)
 
-    print("\nDISTANCE (direction from the best method above)")
-    held_out_report("Ahead", [(cm, h, rows) for part, cm, h, rows in with_ball
-                              if part == "ahead"], direction_method)
-    held_out_report("Side", [(cm, h, rows) for part, cm, h, rows in with_ball
-                             if part == "side"], direction_method)
+    ahead = defaultdict(list)
+    for part, cm, _, rows in with_ball:
+        if part == "ahead":
+            ahead[cm].extend(rows)
+    print("\nDISTANCE")
+    held_out_report(ahead)
+    tables = build_time_tables(ahead) if ahead else None
+    if tables:
+        side_report(tables, [(cm, h, rows) for part, cm, h, rows in with_ball if part == "side"])
+        print(f"\nTables from all ahead captures:\n  40 kHz time: {tables[0]}"
+              f"\n  38 kHz time: {tables[1]}\n  40 kHz count: {tables[2]}")
+        if args.write_header:
+            write_header(HEADER, tables)
+            print(f"Wrote {HEADER}")
 
     no_ball = [rows for _, cm, _, rows in captures if cm is None]
     if no_ball:
