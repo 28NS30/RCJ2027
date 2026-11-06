@@ -16,8 +16,13 @@ from pathlib import Path
 
 from calibrate_ball import PROJECT, connect
 
-DISTANCES_CM = [15, 30, 60, 120, 200]
-HEADINGS_DEG = [0, 45, 90, 135, 180, 225, 270, 315]
+# Ahead: the ball in front, on port 5's axis and then half a sensor spacing off it
+AHEAD_DISTANCES_CM = [250, 200, 160, 120, 90, 60, 45, 30, 20, 15]
+AHEAD_HEADINGS_DEG = [0, 11.25]
+# Side: a mix of 45 deg steps (ball on a 38 kHz axis) and 22.5 deg offsets
+# (ball on a 40 kHz axis). Heading 0 is included to check direction.
+SIDE_DISTANCES_CM = [120, 60, 30]
+SIDE_HEADINGS_DEG = [0, 45, 67.5, 135, 157.5, 225, 247.5, 315]
 CAPTURE_SECONDS = 5
 RECORDINGS = PROJECT / "tools" / "recordings"
 
@@ -33,7 +38,7 @@ def read_raw_lines(link, seconds):
     return lines
 
 
-def capture(link, out, prompt, distance_cm, heading_deg):
+def capture(link, out, prompt, part, distance_cm, heading_deg):
     while True:
         answer = input(f"\n{prompt}, then press Enter (s = skip, q = quit): ")
         answer = answer.strip().lower()
@@ -49,8 +54,8 @@ def capture(link, out, prompt, distance_cm, heading_deg):
             continue
 
         with out.open("a") as f:
-            f.write(json.dumps({"distance_cm": distance_cm, "heading_deg": heading_deg,
-                                "raw": lines}) + "\n")
+            f.write(json.dumps({"part": part, "distance_cm": distance_cm,
+                                "heading_deg": heading_deg, "raw": lines}) + "\n")
         print(f"  saved {len(lines)} readings")
         return
 
@@ -64,23 +69,32 @@ def main():
     RECORDINGS.mkdir(exist_ok=True)
     out = args.out or RECORDINGS / f"ball_{datetime.now():%Y%m%d_%H%M}.jsonl"
 
+    headings = sorted(set(AHEAD_HEADINGS_DEG + SIDE_HEADINGS_DEG))
     print("Before starting:")
-    print("  - Draw 8 lines on top of the robot, 45 degrees apart, starting from the front.")
-    print("  - Mark the ball spots on the floor at " + ", ".join(map(str, DISTANCES_CM))
-          + " cm from where the robot's centre sits.")
-    print("At each distance you turn the robot 45 degrees clockwise (seen from above) between")
-    print("captures, so the ball moves anticlockwise around it. The ball stays put.")
+    print("  - Draw lines on top of the robot at these angles clockwise from the front: "
+          + ", ".join(f"{h:g}" for h in headings) + " deg.")
+    print("  - Mark ball spots along one straight floor line at "
+          + ", ".join(map(str, AHEAD_DISTANCES_CM)) + " cm from where the robot's centre sits.")
+    print("Turning the robot 'h deg clockwise' means turning it until its h line points at")
+    print("the ball. The ball stays put while you turn the robot.")
     print("Keep the ball moving between distances. It sleeps after 60 s of stillness.")
 
     link = connect(args.port)
-    capture(link, out, "Take the ball away", None, None)
-    for cm in DISTANCES_CM:
-        for heading in HEADINGS_DEG:
-            if heading == 0:
-                prompt = f"Ball at {cm} cm, robot facing it"
-            else:
-                prompt = f"Ball at {cm} cm, robot turned {heading} deg clockwise"
-            capture(link, out, prompt, cm, heading)
+    capture(link, out, "Take the ball away", "none", None, None)
+
+    def prompt(cm, heading):
+        if heading == 0:
+            return f"Ball at {cm} cm, robot facing it"
+        return f"Ball at {cm} cm, robot turned {heading:g} deg clockwise"
+
+    print("\nPart 1 of 2: ball ahead")
+    for cm in AHEAD_DISTANCES_CM:
+        for heading in AHEAD_HEADINGS_DEG:
+            capture(link, out, prompt(cm, heading), "ahead", cm, heading)
+    print("\nPart 2 of 2: ball around the robot")
+    for cm in SIDE_DISTANCES_CM:
+        for heading in SIDE_HEADINGS_DEG:
+            capture(link, out, prompt(cm, heading), "side", cm, heading)
     link.close()
 
     print(f"\nDone. Saved to {out}")
