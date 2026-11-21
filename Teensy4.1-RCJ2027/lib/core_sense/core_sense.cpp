@@ -1,10 +1,11 @@
 #include <core_sense.h>
 #include <EEPROM.h>
+#include <ball_link.h>
 
+// Out 1-20 on the 2026-11 board, as in upstream's src/ir_sensing.cpp
 const uint8_t IR_PINS[IR_COUNT] = {
-    2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, // port 1  - 11
-    23, 22, 21,                          // port 12 - 14
-    28, 29                               // port 15 - 16
+    12, 11, 10,  9,  8,  7,  6,  5,  4,  3, // out 1  - 10
+     2, 23, 22, 21, 30, 29, 39, 38, 32, 33  // out 11 - 20
 };
 uint16_t irValue[IR_COUNT];
 uint16_t irSamples = 0;
@@ -17,20 +18,42 @@ uint16_t lsRaw[32];
 uint16_t avg_ls[32];
 uint32_t lineState = 0xFFFFFFFF;
 
+ActHeading actHeading;
+
+// Reads what the act board has sent and keeps the newest gyro heading
+void update_act_link() {
+    static ball_link::Parser parser;
+    static bool received = false;
+    while (ACT_LINK.available()) {
+        if (!parser.feed(ACT_LINK.read()) || parser.type() != ball_link::MSG_HEADING) continue;
+        float heading;
+        if (!ball_link::decodeHeading(parser.payload(), parser.length(), &heading)) continue;
+        actHeading.heading = heading;
+        actHeading.ms = millis();
+        received = true;
+    }
+    actHeading.fresh = received && millis() - actHeading.ms < 50;
+}
+
 void core_sense_init() {
     Serial.begin(115200);
+    ACT_LINK.begin(ball_link::BAUD);
     pinMode(LINE_SCAN_BUTTON, INPUT_PULLUP);
     for (int i = 0; i < IR_COUNT; i++) {
         pinMode(IR_PINS[i], INPUT);
     }
+    pinMode(PIN_0, OUTPUT);
+    pinMode(PIN_1, OUTPUT);
+    set_line_flag(false);
     pinMode(LS_BRIGHTNESS, OUTPUT);
-    analogWriteFrequency(LS_BRIGHTNESS, 200000); // 200 kHz, much faster than one ADC read
+    analogWriteFrequency(LS_BRIGHTNESS, 20000); // 20 kHz, as in src/line_sensing.cpp (was 200 kHz)
 
     pinMode(LS_S0, OUTPUT);
     pinMode(LS_S1, OUTPUT);
     pinMode(LS_S2, OUTPUT);
     pinMode(LS_S3, OUTPUT);
     pinMode(LED_BUILTIN, OUTPUT);
+    pinMode(LS_M1, INPUT);
 
     // Load thresholds saved by calibrate_line_sensor(); erased EEPROM reads 0xFFFF
     EEPROM.get(0, avg_ls);
@@ -63,7 +86,7 @@ void fast_update_line_sensor() {
         digitalWriteFast(LS_S2, (ch >> 2) & 1);
         digitalWriteFast(LS_S3, (ch >> 3) & 1);
         /*might be allowed to removed*/
-        delayMicroseconds(1);
+        delayMicroseconds(10);
 
         uint16_t r1 = analogRead(LS_M1);
         // uint16_t r2 = analogRead(LS_M2); // M2 reserved
@@ -77,6 +100,16 @@ void fast_update_line_sensor() {
     // Bit clears only if below threshold in this scan AND the previous one
     lineState = prevRaw | rawState;
     prevRaw   = rawState;
+}
+
+uint32_t line_channels() {
+    const uint32_t inUse = LS_COUNT >= 32 ? 0xFFFFFFFFu : (1u << LS_COUNT) - 1;
+    return ~lineState & inUse;
+}
+
+void set_line_flag(bool line) {
+    digitalWriteFast(PIN_0, line);
+    digitalWriteFast(PIN_1, line);
 }
 
 // Call every loop after fast_update_line_sensor().
@@ -104,24 +137,30 @@ bool calibrate_line_sensor() {
         } else {
             digitalWrite(LED_BUILTIN, LOW);
             for (int i = 0; i < LS_COUNT; i++) {
-                avg_ls[i] = (max_ls[i] + min_ls[i]) / 2;
+                avg_ls[i] = min_ls[i] + (max_ls[i] - min_ls[i]) * 0.35f; // weighted average, more weight to min
                 Serial.printf("Sensor %d: min=%d, max=%d, avg=%d\n", i, min_ls[i], max_ls[i], avg_ls[i]);
             }
             EEPROM.put(0, avg_ls);
             Serial.println("Line scan saved");
-            delay(1000); // keep result on screen
+            delay(2000); // keep result on screen
         }
     }
     lastBtn = btn;
 
     if (scanning) {
         for (int i = 0; i < LS_COUNT; i++) {
-            if (lsRaw[i] > max_ls[i]) max_ls[i] = lsRaw[i];
-            if (lsRaw[i] < min_ls[i]) min_ls[i] = lsRaw[i];
+            if (lsRaw[i] > max_ls[i]) {
+                max_ls[i] = lsRaw[i];
+                Serial.printf("%d find max %d\n", i, max_ls[i]);
+            }
+            if (lsRaw[i] < min_ls[i]) {
+                min_ls[i] = lsRaw[i];
+                Serial.printf("%d find min %d\n", i, min_ls[i]);
+            }
         }
 
-        // Blink LED and print raw data every 100 ms
-        if (millis() - blinkTimer > 100) {
+        // Blink LED and print raw data every 50 ms
+        if (millis() - blinkTimer > 50) {
             blinkTimer = millis();
             digitalWrite(LED_BUILTIN, !digitalRead(LED_BUILTIN));
             Serial.print("RAW:");

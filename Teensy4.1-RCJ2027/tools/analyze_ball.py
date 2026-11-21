@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
-"""Replays a tools/record_ball.py recording through each direction method and
-reports how far off each one is, plus how each distance signal behaves.
+"""Looks at a recording more closely than tools/calibrate.py does. For the
+older ahead/side recordings (like ball_20261106_1423.jsonl) it compares
+direction methods and shows raw intensity at each distance. For spins with
+the gyro on (calibrate.py recordings) it shows how far off the all-16-port
+direction formula is all the way round.
 
     ~/.platformio/penv/bin/python tools/analyze_ball.py tools/recordings/<file>.jsonl
 """
@@ -193,150 +196,98 @@ def methods():
     return found
 
 
-# ----- Distance from detection time
-#
-# A port that sees the ball directly stays on for longer the closer it is.
-# The 40 kHz ports ignore reflections, so their longest detection time gives
-# distance from about 120 cm in, until they max out. Closer than that, two
-# cues each rise only when the ball really is close: the longest 38 kHz
-# detection time, and more 40 kHz ports seeing the ball. The closer of the two
-# wins, since each one fails at some headings by staying at its far value.
+# ----- Intensity
 
-TIME_STEP = 0.005  # table points closer than this in detection time are merged
-COUNT40_STEP = 0.3  # same, for the number of 40 kHz ports on
-COUNT_STEP = 0.02  # matches MIN_SIGNAL_STEP in tools/calibrate_ball.py
-HEADER = Path(__file__).resolve().parent.parent / "include" / "ball_distance.h"
+FULL_TIME = 0.30  # matches src/sense.cpp
 
 
-def time40(r):
-    """Longest detection time of a 40 kHz port that is on, or None if none are."""
-    times = [r["t"][i] for i in GROUPS[1] if r["on"][i] >= ON_RATE]
-    return max(times) if times else None
+def intensity(r):
+    """The firmware's raw intensity: mean detection time over all 16 ports,
+    as a percentage of every port seeing the whole burst."""
+    return 100 * sum(r["t"]) / (IR_COUNT * FULL_TIME)
 
 
-def time38(r):
-    return max(r["t"][i] for i in GROUPS[0])
+def intensity_report(with_ball):
+    by_distance = defaultdict(list)
+    for _, cm, _, rows in with_ball:
+        by_distance[cm].append(statistics.median(map(intensity, rows)))
+    print("\nRAW INTENSITY: median, then lowest-highest across headings")
+    for cm in sorted(by_distance, reverse=True):
+        values = by_distance[cm]
+        print(f"  {cm:5g} cm  {statistics.median(values):5.1f}  "
+              f"({min(values):.1f}-{max(values):.1f}, {len(values)} headings)")
 
 
-def count40(r):
-    """Number of 40 kHz ports seeing the ball, counting flicker partly."""
-    return sum(r["on"][i] for i in GROUPS[1]) / 100
+# ----- Spins (tools/calibrate.py): the gyro says where the ball really was
+
+HEADING = re.compile(r" hdg=(-?[\d.]+)")
+# A RAW line's t values average roughly the 55 ms before it, so the heading
+# that matches them is about half a reading (they come 50 ms apart) earlier
+HEADING_LAG = 0.55
+SPIN_BIN_DEG = 22.5
 
 
-def rising_table(samples, key, step):
-    """samples: {distance: [readings]}. Median value per distance, farthest
-    first, keeping only distances where it rises as the ball gets closer."""
-    table = []
-    for d in sorted(samples, reverse=True):
-        values = [v for v in map(key, samples[d]) if v is not None]
-        if not values:
+def spin_readings(raw_lines):
+    """[(parsed RAW line, gyro heading lined up with it, unwrapped)]"""
+    out = []
+    unwrapped = previous = None
+    for line in raw_lines:
+        r = parse(line)
+        m = HEADING.search(line)
+        if not r or not m:
             continue
-        value = statistics.median(values)
-        if not table or value >= table[-1][0] + step:
-            table.append((value, d))
-    return table
+        h = float(m[1])
+        h_unwrapped = h if unwrapped is None else unwrapped + angle_diff(h, previous)
+        aligned = h_unwrapped if unwrapped is None else h_unwrapped - HEADING_LAG * (h_unwrapped - unwrapped)
+        unwrapped, previous = h_unwrapped, h
+        out.append((r, aligned))
+    return out
 
 
-def lookup(value, table):
-    """Straight lines between table points, clamped at both ends. Same as
-    lookupDistance in src/sense.cpp."""
-    if value <= table[0][0]:
-        return table[0][1]
-    for (v0, d0), (v1, d1) in zip(table, table[1:]):
-        if value < v1:
-            return d0 + (d1 - d0) * (value - v0) / (v1 - v0)
-    return table[-1][1]
+def spin_truth(readings):
+    """Where the ball really was for each reading, clockwise from the front, and
+    the robot's own reading: [(true, measured)]. The ball stayed put, so it moved
+    round the robot by however far the gyro says the robot turned. Which way the
+    gyro counts and the starting direction are fitted over the whole turn."""
+    pairs = [(h, wrap(vector(r) - 90.0)) for r, h in readings if vector(r) is not None]
+    if not pairs:
+        return [], 0, 0
+    h0 = pairs[0][0]
+    best = None
+    for sign in (1, -1):
+        start = circular_mean([m - sign * (h - h0) for h, m in pairs])
+        err = statistics.mean(abs(angle_diff(m, start + sign * (h - h0))) for h, m in pairs)
+        if best is None or err < best[0]:
+            best = (err, sign, start)
+    _, sign, start = best
+    return [(wrap(start + sign * (h - h0)), m) for h, m in pairs], sign, start
 
 
-def build_time_tables(samples):
-    t40 = rising_table(samples, time40, TIME_STEP)
-    if not t40:
-        return None
-    close = {d: rows for d, rows in samples.items() if d <= t40[-1][1]}
-    return (t40, rising_table(close, time38, TIME_STEP),
-            rising_table(close, count40, COUNT40_STEP))
-
-
-def time_distance(r, tables):
-    """Distance in cm, or None when no 40 kHz port sees the ball (far away)."""
-    t40, t38, c40 = tables
-    value = time40(r)
-    if value is None:
-        return None
-    if value < t40[-1][0]:
-        return lookup(value, t40)
-    close = [lookup(f(r), t) for f, t in ((time38, t38), (count40, c40)) if t]
-    return min(close) if close else t40[-1][1]
-
-
-def count_signal(r):
-    """The old firmware's distance signal: fraction of ports on."""
-    return sum(r["on"]) / 100 / IR_COUNT
-
-
-def held_out_report(samples):
-    """Leaves out each inner distance in turn, builds from the rest, and
-    estimates the one left out: the real accuracy between recorded marks."""
-    distances = sorted(samples)
-    if len(distances) < 3:
-        print("Needs at least 3 distances ahead")
+def spin_report(spins):
+    print("\nSPINS: the robot's direction reading against where the gyro says the ball was")
+    tables = []
+    for cm, raw in spins:
+        truth, sign, start = spin_truth(spin_readings(raw))
+        if not truth:
+            print(f"  {cm} cm spin: no readings with a heading")
+            continue
+        print(f"  {cm:g} spin: {len(truth)} readings, the gyro's yaw goes up turning "
+              f"{'clockwise' if sign < 0 else 'anticlockwise'}, "
+              f"the ball started {angle_diff(start, 0):+.0f} deg from straight ahead")
+        bins = {}
+        for true, measured in truth:
+            bins.setdefault(round(true / SPIN_BIN_DEG) % round(360 / SPIN_BIN_DEG), []).append(angle_diff(measured, true))
+        tables.append((cm, bins))
+    if not tables:
         return
-
-    print("\nAhead: error when that distance was left out (median / jitter), cm")
-    print(f"{'actual':>8}  {'count table':>16}  {'detection time':>16}")
-    errors = {"count": [], "time": []}
-    for held in distances[1:-1]:
-        others = {d: samples[d] for d in distances if d != held}
-        count = rising_table(others, count_signal, COUNT_STEP)
-        tables = build_time_tables(others)
+    print("\n  error of the reading (reading - true), mean +- spread, degrees")
+    print("  " + f"{'ball at':>8}" + "".join(f"{f'{cm:g} spin':>18}" for cm, _ in tables))
+    for k in range(round(360 / SPIN_BIN_DEG)):
         cells = []
-        for name, estimate in (
-                ("count", lambda r: lookup(count_signal(r), count) if len(count) > 1 else None),
-                ("time", lambda r: time_distance(r, tables) if tables else None)):
-            values = [e for e in map(estimate, samples[held]) if e is not None]
-            if not values:
-                cells.append(f"{'-':>16}")
-                continue
-            error = statistics.median(values) - held
-            errors[name].append(abs(error))
-            cells.append(f"{error:+7.0f} / {statistics.pstdev(values):5.0f}  ")
-        print(f"{held:>8}  " + "  ".join(cells))
-    if errors["count"] and errors["time"]:
-        print(f"{'mean':>8}  {statistics.mean(errors['count']):>7.0f}{'':>11}"
-              f"{statistics.mean(errors['time']):>7.0f}")
-
-
-def side_report(tables, side_captures):
-    print("\nAround the robot, using the tables from the ahead captures, cm")
-    print(f"{'actual':>8}  {'heading':>8}  {'estimate':>9}")
-    for cm, heading, rows in side_captures:
-        values = [time_distance(r, tables) for r in rows]
-        known = [v for v in values if v is not None]
-        estimate = f"{statistics.median(known):.0f}" if len(known) >= len(values) / 2 else "far"
-        print(f"{cm:>8}  {heading:>8g}  {estimate:>9}")
-
-
-def write_header(path, tables):
-    t40, t38, c40 = tables
-
-    def rows(table):
-        # An empty table still needs one entry to compile; its count stays 0
-        return "".join(f"    {{{v:.4f}f, {d:.1f}f}},\n" for v, d in table) or "    {0.0f, 0.0f},\n"
-
-    path.write_text(
-        "// Generated by tools/analyze_ball.py --write-header, rerun it instead of editing.\n"
-        "#ifndef BALL_DISTANCE_H\n#define BALL_DISTANCE_H\n#include <stdint.h>\n\n"
-        "struct TimePoint {\n  float time;\n  float distanceCm;\n};\n\n"
-        "// Longest 40 kHz detection time -> distance, farthest first\n"
-        f"constexpr uint8_t TIME40_COUNT = {len(t40)};\n"
-        f"constexpr TimePoint TIME40[] = {{\n{rows(t40)}}};\n\n"
-        "// Once the 40 kHz ports max out: longest 38 kHz detection time -> distance\n"
-        f"constexpr uint8_t TIME38_COUNT = {len(t38)};\n"
-        f"constexpr TimePoint TIME38[] = {{\n{rows(t38)}}};\n\n"
-        "// ...and number of 40 kHz ports on -> distance. The closer answer wins.\n"
-        f"constexpr uint8_t COUNT40_COUNT = {len(c40)};\n"
-        f"constexpr TimePoint COUNT40[] = {{\n{rows(c40)}}};\n"
-        "\n#endif\n")
+        for _, bins in tables:
+            errs = bins.get(k, [])
+            cells.append(f"{statistics.mean(errs):+7.1f} +-{statistics.pstdev(errs):5.1f} ({len(errs):2d})" if errs else f"{'-':>18}")
+        print("  " + f"{k * SPIN_BIN_DEG:7.1f}" + "".join(f"{c:>18}" for c in cells))
 
 
 # ----- Report
@@ -360,6 +311,8 @@ def direction_report(with_ball):
     groups = [("ahead", lambda part, cm: part == "ahead")]
     for cm in sorted({cm for part, cm, _, _ in with_ball if part == "side"}):
         groups.append((f"side {cm} cm", lambda part, c, cm=cm: part == "side" and c == cm))
+    for cm in sorted({cm for part, cm, _, _ in with_ball if part == "front"}):  # older --front recordings
+        groups.append((f"front {cm}", lambda part, c, cm=cm: part == "front" and c == cm))
 
     print("DIRECTION: mean error / mean jitter in degrees (lower is better)")
     print("Jitter is how much single readings move with everything still.\n")
@@ -401,36 +354,27 @@ def direction_report(with_ball):
 def main():
     parser = argparse.ArgumentParser(description="Compare ball sensing methods")
     parser.add_argument("recording", type=Path)
-    parser.add_argument("--write-header", action="store_true",
-                        help="write include/ball_distance.h from the ahead captures")
     args = parser.parse_args()
 
     captures = []
+    spins = []
     for line in args.recording.read_text().splitlines():
         record = json.loads(line)
+        if record.get("part") == "spin":
+            raw = record.get("raw") or [l for l in record.get("lines", []) if l.startswith("RAW:")]
+            spins.append((record["distance_cm"], raw))
+            continue
         rows = [p for p in map(parse, record["raw"]) if p][-LIVE_READINGS:]
         if rows:
             captures.append((record.get("part"), record["distance_cm"],
                              record["heading_deg"], rows))
     with_ball = [c for c in captures if c[1] is not None]
-    print(f"{len(with_ball)} captures with the ball, {len(captures) - len(with_ball)} without\n")
-
-    direction_report(with_ball)
-
-    ahead = defaultdict(list)
-    for part, cm, _, rows in with_ball:
-        if part == "ahead":
-            ahead[cm].extend(rows)
-    print("\nDISTANCE")
-    held_out_report(ahead)
-    tables = build_time_tables(ahead) if ahead else None
-    if tables:
-        side_report(tables, [(cm, h, rows) for part, cm, h, rows in with_ball if part == "side"])
-        print(f"\nTables from all ahead captures:\n  40 kHz time: {tables[0]}"
-              f"\n  38 kHz time: {tables[1]}\n  40 kHz count: {tables[2]}")
-        if args.write_header:
-            write_header(HEADER, tables)
-            print(f"Wrote {HEADER}")
+    if with_ball:
+        print(f"{len(with_ball)} captures with the ball, {len(captures) - len(with_ball)} without\n")
+        direction_report(with_ball)
+        intensity_report(with_ball)
+    if spins:
+        spin_report(spins)
 
     no_ball = [rows for _, cm, _, rows in captures if cm is None]
     if no_ball:

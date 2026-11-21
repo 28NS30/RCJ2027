@@ -11,35 +11,158 @@
 #define OLED_RESET -1
 
 // --- Motor Pins (index = SetMotorSpeed port) ---
+// Pin 8 (motor 4's direction) is also Serial2's TX. It works because
+// core_act_init makes it an output after Serial2.begin, and nothing sends on
+// Serial2 (the gyro only talks). Send to the gyro and motor 4 breaks.
 //               port:  1   2   3   4
 #define MOTOR_DIR_PINS { 6, 10,  9,  8}   // 方向控制腳
 #define MOTOR_PWM_PINS { 2,  5,  4,  3}   // PWM 控制腳
 #define MOTOR_COUNT 4
-#define MOTOR_SPEED_LIMIT 75.0f           // |speed| cap in percent (RCAP 2027)
+#define MOTOR_SPEED_LIMIT 100.0f          // |speed| cap in percent (75 until 2026-11-15)
 
 #define SLP 11
 #define BALL_POSESSION 38
+#define START_BUTTON 27 // button 1 (SW1), pressed = LOW (INPUT_PULLUP)
+#define SW2 26          // button 2: turns the OLED on and off during a run
+#define SW3 31          // button 3, not used yet
+
+// Line flag from the sense board's pins 0 and 1: both HIGH while a line
+// sensor sees a line. An interrupt on either stops the motors the moment it
+// goes high, even while the loop is busy (an OLED redraw takes about 25 ms).
+#define PIN_0 0
+#define PIN_1 1
+
+// UART from the sense board, see include/ball_link.h. RX8 (pin 34) comes
+// from the sense board's TX8 (pin 35), plus ground.
+#define SENSE_LINK Serial8
+
+// UART from the goal camera, see the camera messages in include/ball_link.h.
+// RX3 (pin 15) comes from the camera's TX (A19), plus ground. TX3 (pin 14)
+// to its RX (A18) is unused: the camera sends without being asked. The same
+// port and pins as the team's code.
+#define CAMERA_LINK Serial3
+// Serial3's interrupt and the core's handler for it, which
+// print_camera_timing() times. Change them along with CAMERA_LINK.
+#define CAMERA_LINK_IRQ IRQ_LPUART2
+#define CAMERA_LINK_HANDLER IRQHandler_Serial3
+
+// Turns the camera's angle into the robot's (90 = ahead, CCW positive).
+// CAMERA_FRONT_DEG: the camera's raw angle ("raw" in the GOAL serial line)
+// with a goal straight ahead: the top of its picture. Checked on the robot
+// 2026-11-14 (the yellow goal straight behind then read 86, about 270 - 180).
+// CAMERA_CCW: +1 if the raw angle goes up as the goal moves round to the
+// robot's left, -1 if it goes down. Checked on the robot 2026-11-15: turning
+// it by hand, the blue goal's heading on the start screen stayed put. +1 because
+// the camera looks up into the 360 mirror: seen from below the world is
+// mirrored, and the image's y-down angle mirrors it back (main.py's two flips
+// only turn it 180 deg). The goalie in the RRCJ2027 fork (same camera, same
+// 180 deg turn) agrees: its own goal behind reads 275 and behind-left 235.
+// To check: on the start screen, turn the robot by hand with the goal in view.
+// The goal's heading there should stay put; if it moves twice as far as the
+// robot turns, this is the wrong way round.
+constexpr float CAMERA_FRONT_DEG = 270.0f;
+constexpr float CAMERA_CCW = 1.0f;
 
 struct GyroData {
     float heading = 0.0f;
     float pitch = 0.0f;
     float roll = 0.0f;
     bool exist = false;   // true only if a valid packet arrived this update
+    float rate = 0.0f;    // deg a second the heading is changing, from one new packet
+                          // to the next (same sign as heading); 0 after 100 ms with none
+    uint32_t ms = 0;      // millis() of the last valid packet, 0 = none yet
 };
+constexpr uint32_t GYRO_STALE_MS = 100;  // no packet for longer: the heading isn't held (gyro_fresh)
+bool gyro_fresh();        // a gyro packet in the last GYRO_STALE_MS
 
 // Heading convention: 90 = facing forward (field frame), CCW positive
 struct RobotState {
     float robot_heading = 90.0f;     // target heading used by Vector_Motion
-    float heading_threshold = 2.0f;  // deg, no correction inside this band
-    float P_factor = 0.5f;           // omega per degree of heading error
+    float heading_threshold = 3.0f;  // deg: inside this it settles, no correction... (10, then 3)
+    float heading_resume = 6.0f;     // deg: ...until the error is over this again. Keep it above
+                                     // heading_threshold, or it hunts at the edge
+    float P_factor = 0.5f;           // omega per degree of heading error, on top of the kick
+    float min_omega = 16.0f;         // motor %, the kick added to it while correcting. The
+                                     // wheels need about this to turn it from standing:
+                                     // MIN_SPEED (22) puts 14-17 on them
+    float kick_fade_dps = 30.0f;     // deg a second: the kick fades out as it turns this fast,
+                                     // so it only gets it going, never speeds up a turn
+    float D_factor = 0.10f;          // omega per deg a second it's turning, against the turn:
+                                     // brakes it so it doesn't swing past and back (the wobble).
+                                     // Still wobbles: raise it. Creeps up on the heading: lower it
+                                     // (0.15 until 2026-11-21)
+};
+
+// Ball from the sense board, kept up to date by update_ball_data()
+struct BallData {
+    bool linked = false;      // messages arrived in the last 50 ms
+    bool seen = false;        // linked, and the sense board sees the ball
+    float angle = 90.0f;      // same convention as heading: 90 = ahead, CCW positive
+    float intensity = 0.0f;   // higher = closer
+    float confidence = 0.0f;  // 0-1, how concentrated the ball is in one direction
+    uint32_t dropped = 0;     // messages lost or damaged on the way
+    uint32_t received = 0;    // goes up by one for each new reading
+};
+
+// Line sensors on the sense board, kept up to date by update_ball_data()
+struct LineData {
+    bool linked = false;      // messages arrived in the last 50 ms
+    bool seen = false;        // linked, and some channel sees a line
+    uint16_t channels = 0;    // bit i = channel i sees a line, see ball_link::lineDirection
+    uint32_t lines = 0;       // +1 each time a line is first seen (after all sensors were clear)
+    float firstAngle = 90.0f; // which way the line was when first seen, same convention as ballData
+    float angle = 90.0f;      // which way it was most recently seen. Both are kept
+                              // while the channels give no clear direction
+    float distance = 1.0f;    // how far it is from the robot's middle, in line sensor ring
+                              // radii: 1 = under the ring, 0 = under the middle (latest)
+};
+
+// One goal as the camera sees it
+struct GoalView {
+    bool seen = false;        // linked, and the camera sees this goal
+    float angle = 90.0f;      // same convention as ballData: 90 = ahead, CCW positive
+    float rawAngle = 0.0f;    // as the camera sent it, for setting CAMERA_FRONT_DEG
+    float radius = 0.0f;      // pixels from the mirror centre to the goal's inner edge, higher = farther
+    uint16_t pixels = 0;      // goal pixels the camera matched
+};
+
+// Both goals from the camera, kept up to date by update_camera(). angle,
+// rawAngle, radius and pixels keep their last values while a goal is out of
+// view. Before acting on a goal, check seen: it goes false when the goal is
+// out of view AND when the camera's messages stop (linked).
+struct GoalData {
+    bool linked = false;      // GOALS messages are arriving: the last one is under
+                              // 4 frames old (at least 50 ms; 150 ms until the fps is known)
+    GoalView yellow;
+    GoalView blue;
+    uint32_t received = 0;    // goes up by one for each camera frame, so a change
+                              // means new goal data. 0 = not heard from yet: the
+                              // camera takes a while to boot, its UART dead till then
+    uint32_t dropped = 0;     // messages lost or damaged while the link was up
+    uint32_t bytes = 0;       // diagnostics: every byte that came in on CAMERA_LINK,
+    uint32_t rejected = 0;    // and messages refused (damaged or not the camera's), boot
+                              // noise included. No bytes = nothing on the wire; bytes but
+                              // no frames = the wrong format or baud rate
+    uint8_t fps = 0;          // the camera's own frame rate, from its status message
+    bool exposureLocked = false;     // the camera froze its exposure and gain
+    bool whiteBalanceLocked = false; // and its white balance (usually left automatic)
 };
 
 extern GyroData gyroData;
 extern RobotState robot;
+extern BallData ballData;
+extern LineData lineData;
+extern GoalData goalData;
 extern Adafruit_SSD1306 display;
 
 void core_act_init();
 void update_gyro_sensor();
+void update_ball_data();   // call every loop: ball and line sensors from the sense board
+void update_camera();      // call every loop
+void print_camera_timing(); // call every loop: prints CAMTIME: once a second
+bool line_flag();          // PIN_0 or PIN_1 is HIGH: the sense board sees a line now
+bool line_stop();          // call every loop: true if the flag went up since the last call or is up now
+void line_stop_arm(bool armed); // false: the flag no longer stops the motors (it already knows the line)
 void drawMessage(const char* msg);
 
 // --- Motors ---
@@ -50,4 +173,14 @@ void MotorStop();
 void RobotIKControl(float vx, float vy, float omega);
 void Vector_Motion(float Vx, float Vy, float rot_V);
 void FC_Vector_Motion(float WVx, float WVy, float target_heading);
+
+// What the wheels were last asked for, for debugging: RobotIKControl's vx, vy
+// and omega (omega includes the gyro's heading correction). stopped after
+// MotorStop(), until the next RobotIKControl.
+struct MotionCommand {
+    float vx = 0.0f, vy = 0.0f, omega = 0.0f;
+    bool stopped = true;
+};
+extern MotionCommand motionCommand;
+void print_motion();       // call every loop: prints MOVE: vx vy omega target heading, then MOTORS: what each motor was sent, every 50 ms
 #endif

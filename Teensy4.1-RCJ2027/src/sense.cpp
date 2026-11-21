@@ -1,22 +1,48 @@
 #include <Arduino.h>
-#include <ball_distance.h>
+#include <ball_intensity.h>
+#include <ball_link.h>
+#include <ball_ports_cal.h>
 #include <core_sense.h>
 #include <math.h>
+
+static_assert(sizeof(IR_PORT_KIND) == IR_COUNT, "ball_ports_cal.h is for another number of ports");
 
 namespace {
 constexpr float kPi = 3.14159265358979323846f;
 constexpr uint8_t FRAME_COUNT = 30;  // about 50 ms of sensor updates
 constexpr float ACTIVE_SAMPLE_FRACTION = 0.03f;  // rejects single-sample glitches
 constexpr float MIN_SIGNAL = 0.02f;
-constexpr float FRONT_DEGREES = 90.0f;  // port 5, in the middle of the forward ports 4-6
-constexpr float TIME_ON_RATE = 0.5f;  // a 40 kHz port must see the ball this often to count
-constexpr uint8_t DISTANCE_HISTORY = 5;
-constexpr float FAR_CM = 1000.0f;  // no 40 kHz port sees the ball: beyond about 160 cm
+constexpr float FULL_TIME = 0.30f;  // detection time of a port that sees the whole burst
+constexpr uint32_t LINK_PERIOD_MS = 5;  // ball messages to the act board, 200 a second
+// The 40 kHz ports see the ball only within their narrow beams, so they give
+// direction and closeness. The 38 kHz ports see it all the way round,
+// reflections included, and all read full from about 60 cm in, so they only
+// fade in once the 40 kHz ports lose the ball: fully when the 40 kHz ports'
+// detection times add up to nothing, not at all from FAR_SUM40 up (about one
+// 40 kHz port seeing the ball at 120 cm). Which port has which, and which way
+// each points, is in include/ball_ports_cal.h from tools/calibrate.py.
+constexpr float FAR_SUM40 = 0.2f;
+constexpr float FAR_INTENSITY_SCALE = 0.1f;  // keeps far intensity below near intensity
+
+// Unit vector of the way each port points, from IR_PORT_DEGREES (0 = straight ahead)
+float portX[IR_COUNT], portY[IR_COUNT];
+static_assert(sizeof(IR_PORT_GAIN) == IR_COUNT * sizeof(float), "ball_ports_cal.h has no gain for every port");
+int usedPorts = 0;  // ports with a receiver that works, not stuck low
+int ports40 = 0;
+
+void setupPorts() {
+  for (int i = 0; i < IR_COUNT; i++) {
+    const float angle = IR_PORT_DEGREES[i] * kPi / 180.0f;
+    portX[i] = cosf(angle);
+    portY[i] = sinf(angle);
+    usedPorts += IR_PORT_KIND[i] != 0;
+    ports40 += IR_PORT_KIND[i] == 40;
+  }
+}
 
 struct Frame {
-  float x;
-  float y;
-  float weight;
+  float x40, y40, weight40;  // detection-time weighted directions of the ports that saw the ball
+  float x38, y38, weight38;
   uint8_t active;
   float time[IR_COUNT];  // fraction of the window each port saw the ball
 };
@@ -25,29 +51,34 @@ struct Ball {
   bool seen;
   float angleDegrees;
   float confidence;
-  bool far;  // beyond the 40 kHz ports' range, distanceCm is not meaningful
-  float distanceCm;
+  float intensity;  // higher = closer, the same in every direction once calibrated
+  float rawIntensity;  // before the direction correction
   float signal;
 };
 
 Frame frames[FRAME_COUNT];
 uint8_t frameIndex = 0;
-float distanceHistory[DISTANCE_HISTORY];
-uint8_t distanceIndex = 0;
 
 // Direction weights each port that sees the ball by how long it saw it,
-// because a port facing the ball tends to hold on for longer.
+// because a port facing the ball tends to hold on for longer, times its gain
+// from ball_ports_cal.h: bunched ports count for less, or with a near ball,
+// when they all read full, they would pull it their way.
 void updateFrame() {
   const float minCount = ACTIVE_SAMPLE_FRACTION * irSamples;
-  Frame frame = {0.0f, 0.0f, 0.0f, 0, {}};
+  Frame frame = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0, {}};
   for (int i = 0; i < IR_COUNT; i++) {
-    frame.time[i] = static_cast<float>(irValue[i]) / irSamples;
-    if (irValue[i] <= minCount) continue;
-    const float angle = 2.0f * kPi * i / IR_COUNT;
-    const float weight = frame.time[i];
-    frame.x += weight * cosf(angle);
-    frame.y += weight * sinf(angle);
-    frame.weight += weight;
+    frame.time[i] = static_cast<float>(irValue[i]) / irSamples;  // printed for every port
+    if (IR_PORT_KIND[i] == 0 || irValue[i] <= minCount) continue;
+    const float weight = frame.time[i] * IR_PORT_GAIN[i];
+    if (IR_PORT_KIND[i] == 40) {
+      frame.x40 += weight * portX[i];
+      frame.y40 += weight * portY[i];
+      frame.weight40 += weight;
+    } else {
+      frame.x38 += weight * portX[i];
+      frame.y38 += weight * portY[i];
+      frame.weight38 += weight;
+    }
     frame.active++;
   }
   frames[frameIndex] = frame;
@@ -68,113 +99,86 @@ float meanTime(int i) {
   return total / FRAME_COUNT;
 }
 
-// Straight lines between table points, clamped to the first and last point
-float lookupDistance(const TimePoint* table, uint8_t count, float time) {
-  if (time <= table[0].time) return table[0].distanceCm;
-  for (int i = 1; i < count; i++) {
-    if (time < table[i].time) {
-      const TimePoint& a = table[i - 1];
-      const TimePoint& b = table[i];
-      return a.distanceCm +
-             (b.distanceCm - a.distanceCm) * (time - a.time) / (b.time - a.time);
-    }
-  }
-  return table[count - 1].distanceCm;
-}
-
-// A port seeing the ball directly stays on longer the closer it is. The
-// 40 kHz ports (2, 4, ..) ignore reflections, so their longest detection time
-// gives distance until they max out. Closer than that, two cues each rise only
-// when the ball really is close: the longest 38 kHz detection time, and more
-// 40 kHz ports seeing the ball. The closer answer wins, since each one stays
-// at its far value at some headings. Tables come from
-// tools/analyze_ball.py --write-header.
-float readDistance() {
-  float time40 = -1.0f;
-  float count40 = 0.0f;
-  for (int i = 1; i < IR_COUNT; i += 2) {
-    const float rate = onRate(i);
-    count40 += rate;
-    if (rate >= TIME_ON_RATE) time40 = fmaxf(time40, meanTime(i));
-  }
-  if (time40 < 0.0f) return FAR_CM;
-  if (time40 < TIME40[TIME40_COUNT - 1].time) {
-    return lookupDistance(TIME40, TIME40_COUNT, time40);
-  }
-
-  float time38 = 0.0f;
-  for (int i = 0; i < IR_COUNT; i += 2) time38 = fmaxf(time38, meanTime(i));
-  float distanceCm = TIME40[TIME40_COUNT - 1].distanceCm;
-  if (TIME38_COUNT > 0) {
-    distanceCm = fminf(distanceCm, lookupDistance(TIME38, TIME38_COUNT, time38));
-  }
-  if (COUNT40_COUNT > 0) {
-    distanceCm = fminf(distanceCm, lookupDistance(COUNT40, COUNT40_COUNT, count40));
-  }
-  return distanceCm;
-}
-
-// Call once per sensor update. The median ignores single bad readings.
-void updateDistance() {
-  distanceHistory[distanceIndex] = readDistance();
-  distanceIndex = (distanceIndex + 1) % DISTANCE_HISTORY;
-}
-
-float medianDistance() {
-  float sorted[DISTANCE_HISTORY];
-  for (int i = 0; i < DISTANCE_HISTORY; i++) {
-    const float value = distanceHistory[i];
-    int j = i - 1;
-    while (j >= 0 && sorted[j] > value) {
-      sorted[j + 1] = sorted[j];
-      j--;
-    }
-    sorted[j + 1] = value;
-  }
-  return sorted[DISTANCE_HISTORY / 2];
-}
-
+// Direction and raw intensity come from the 40 kHz ports, with the 38 kHz
+// ports fading in only as the 40 kHz ones lose the ball (see FAR_SUM40).
+// Raw intensity is the mean detection time over the 40 kHz ports, as a
+// percentage of every one seeing the whole burst: from about 12-25 at 60 cm
+// to 43-53 at 15 cm on the 2026-11-06 recording, where all 16 ports read
+// 53-62 and 72-76. It varies with direction (one 40 kHz port or two seeing
+// the ball), which tools/calibrate.py measures in a few spins and
+// ball_intensity.h takes back out.
 Ball estimateBall() {
-  float x = 0.0f;
-  float y = 0.0f;
-  float weight = 0.0f;
+  float x40 = 0.0f, y40 = 0.0f, weight40 = 0.0f, time40 = 0.0f;
+  float x38 = 0.0f, y38 = 0.0f, weight38 = 0.0f, time38 = 0.0f;
   int active = 0;
   for (const Frame& frame : frames) {
-    x += frame.x;
-    y += frame.y;
-    weight += frame.weight;
+    x40 += frame.x40;
+    y40 += frame.y40;
+    weight40 += frame.weight40;
+    x38 += frame.x38;
+    y38 += frame.y38;
+    weight38 += frame.weight38;
     active += frame.active;
+    for (int i = 0; i < IR_COUNT; i++) {
+      if (IR_PORT_KIND[i] == 40) time40 += frame.time[i];
+      if (IR_PORT_KIND[i] == 38) time38 += frame.time[i];
+    }
   }
 
-  const float signal = static_cast<float>(active) / (IR_COUNT * FRAME_COUNT);
-  if (signal < MIN_SIGNAL) return {false, 0.0f, 0.0f, false, 0.0f, signal};
+  const float signal = usedPorts ? static_cast<float>(active) / (usedPorts * FRAME_COUNT) : 0.0f;
+  if (signal < MIN_SIGNAL) return {false, 0.0f, 0.0f, 0.0f, 0.0f, signal};
 
-  // 0 = straight ahead
-  float angleDegrees = atan2f(y, x) * 180.0f / kPi - FRONT_DEGREES;
+  // How far the ball is past the 40 kHz ports' range: 0 = they see it well, 1 = not at all
+  float far = constrain(1.0f - time40 / FRAME_COUNT / FAR_SUM40, 0.0f, 1.0f);
+  if (weight40 + far * weight38 <= 0.0f) far = 1.0f;  // only 38 kHz ports have anything
+  const float x = x40 + far * x38;
+  const float y = y40 + far * y38;
+  const float weight = weight40 + far * weight38;
+  if (weight <= 0.0f) return {false, 0.0f, 0.0f, 0.0f, 0.0f, signal};
+
+  // 0 = straight ahead, counter-clockwise, as in IR_PORT_DEGREES
+  float angleDegrees = atan2f(y, x) * 180.0f / kPi;
   if (angleDegrees < 0.0f) angleDegrees += 360.0f;
-  const float distanceCm = medianDistance();
+  const float raw = 100.0f * (time40 + far * FAR_INTENSITY_SCALE * time38) /
+                    (FRAME_COUNT * (ports40 ? ports40 : 1) * FULL_TIME);
   return {true, angleDegrees, sqrtf(x * x + y * y) / weight,
-          distanceCm >= FAR_CM, distanceCm, signal};
+          ball_intensity::correct(raw, angleDegrees), raw, signal};
 }
 
+// tools/calibrate.py reads direction and raw from these lines
 void printBall(const Ball& ball) {
   if (!ball.seen) {
     Serial.printf("BALL: none signal=%.3f\n", ball.signal);
     return;
   }
-
-  Serial.printf("BALL: direction=%.1f deg confidence=%.2f ", ball.angleDegrees,
-                ball.confidence);
-  if (ball.far) {
-    Serial.printf("dist=far signal=%.3f\n", ball.signal);
-  } else {
-    Serial.printf("dist=%.0f cm signal=%.3f\n", ball.distanceCm, ball.signal);
-  }
+  Serial.printf("BALL: direction=%.1f deg confidence=%.2f intensity=%.1f raw=%.1f signal=%.3f\n",
+                ball.angleDegrees, ball.confidence, ball.intensity, ball.rawIntensity,
+                ball.signal);
 }
 
-// For tools/record_ball.py. Per port 1-16: c = counts from the latest window
+// To the act board over ACT_LINK, every LINK_PERIOD_MS. With the line message
+// that's 20 bytes, about 0.22 ms at 921600 baud, and they fit in the transmit
+// buffer, so this never waits.
+void sendBall(const Ball& ball) {
+  static uint8_t sequence = 0;
+  const ball_link::Ball message = {ball.seen, ball.angleDegrees, ball.intensity, ball.confidence};
+  uint8_t bytes[ball_link::BALL_MESSAGE];
+  ACT_LINK.write(bytes, ball_link::encodeBall(message, sequence++, bytes));
+}
+
+// Which line sensor channels see a line, to the act board the moment they
+// change and with each ball message. It works out which way to go from these
+// (the PIN_0/PIN_1 flag only says that there is a line).
+void sendLine(uint32_t channels) {
+  static uint8_t sequence = 0;
+  uint8_t bytes[ball_link::LINE_MESSAGE];
+  ACT_LINK.write(bytes, ball_link::encodeLine(channels, sequence++, bytes));
+}
+
+// For tools/calibrate.py and tools/analyze_ball.py. Per port 1-16: c = counts from the latest window
 // (out of s samples), on = percent of recent windows that saw the ball,
 // t = mean fraction of the window seeing the ball, in thousandths.
+// hdg = the act board's gyro heading, when one has arrived lately.
 void printRaw() {
   Serial.printf("RAW: s=%u c=", irSamples);
   for (int i = 0; i < IR_COUNT; i++) {
@@ -188,31 +192,51 @@ void printRaw() {
   for (int i = 0; i < IR_COUNT; i++) {
     Serial.printf(i ? ",%d" : "%d", static_cast<int>(1000.0f * meanTime(i)));
   }
+  if (actHeading.fresh) Serial.printf(" hdg=%.2f", actHeading.heading);
   Serial.println();
 }
 }  // namespace
 
 void setup() {
   core_sense_init();
-  analogWrite(LS_BRIGHTNESS, 15); // line sensor LED brightness (0-255)
+  setupPorts();
+  analogWrite(LS_BRIGHTNESS, 255); // line sensor LED brightness (0-255), as in src/line_sensing.cpp
 }
 
 void loop() {
   bool scanning = false;
 
-  // ===== Line sensor (disabled) =====
+  // ===== Line sensor =====
   fast_update_line_sensor();
   scanning = calibrate_line_sensor(); // prints its own data while scanning
-  
+  // Not while calibrating: the thresholds mean nothing until it's done
+  const uint32_t lineChannels = scanning ? 0 : line_channels();
+  set_line_flag(lineChannels != 0);  // the act board stops at once
+  // Straight away when they change, so the act board knows which sensors saw
+  // the line first (the act board works out where the line is from those)
+  static uint32_t lastChannels = 0;
+  if (lineChannels != lastChannels) {
+    lastChannels = lineChannels;
+    sendLine(lineChannels);
+  }
 
   // ===== IR ball sensor =====
   update_ball_sensor();
   updateFrame();
-  updateDistance();
+  update_act_link();
 
-  // Print every 100 ms, the sensors keep running at full speed
+  // The act board gets the ball even while the line sensor is calibrating
+  static uint32_t lastSend = 0;
+  if (millis() - lastSend >= LINK_PERIOD_MS) {
+    lastSend = millis();
+    sendBall(estimateBall());
+    sendLine(lineChannels);
+  }
+
+  // Print every 50 ms, the sensors keep running at full speed. Calibration
+  // spins need the readings this close together.
   static uint32_t lastPrint = 0;
-  if (!scanning && millis() - lastPrint >= 100) {
+  if (!scanning && millis() - lastPrint >= 50) {
     lastPrint = millis();
     printBall(estimateBall());
     printRaw();
