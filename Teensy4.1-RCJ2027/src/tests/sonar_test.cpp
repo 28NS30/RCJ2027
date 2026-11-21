@@ -1,5 +1,5 @@
 // Ultrasonic sensor test, edge timing: trigger pin 32, echo pin 26. Build it
-// with program_name = sonar_test in platformio.ini. Touches no other pin.
+// with program_name = tests/sonar_test in platformio.ini. Touches no other pin.
 // For each ping: how long until echo goes high (the sensor firing), and how
 // long it stays high (the distance, or the sensor's own "nothing" timeout).
 #include <Arduino.h>

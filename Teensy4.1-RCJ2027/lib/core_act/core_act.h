@@ -18,7 +18,7 @@
 #define MOTOR_DIR_PINS { 6, 10,  9,  8}   // 方向控制腳
 #define MOTOR_PWM_PINS { 2,  5,  4,  3}   // PWM 控制腳
 #define MOTOR_COUNT 4
-#define MOTOR_SPEED_LIMIT 100.0f          // |speed| cap in percent (75 until 2026-11-15)
+#define MOTOR_SPEED_LIMIT 100.0f          // |speed| cap in percent
 
 #define SLP 11
 #define BALL_POSESSION 38
@@ -78,7 +78,7 @@ bool gyro_fresh();        // a gyro packet in the last GYRO_STALE_MS
 // Heading convention: 90 = facing forward (field frame), CCW positive
 struct RobotState {
     float robot_heading = 90.0f;     // target heading used by Vector_Motion
-    float heading_threshold = 3.0f;  // deg: inside this it settles, no correction... (10, then 3)
+    float heading_threshold = 3.0f;  // deg: inside this it settles, no correction...
     float heading_resume = 6.0f;     // deg: ...until the error is over this again. Keep it above
                                      // heading_threshold, or it hunts at the edge
     float P_factor = 0.5f;           // omega per degree of heading error, on top of the kick
@@ -90,7 +90,6 @@ struct RobotState {
     float D_factor = 0.10f;          // omega per deg a second it's turning, against the turn:
                                      // brakes it so it doesn't swing past and back (the wobble).
                                      // Still wobbles: raise it. Creeps up on the heading: lower it
-                                     // (0.15 until 2026-11-21)
 };
 
 // Ball from the sense board, kept up to date by update_ball_data()
@@ -172,7 +171,6 @@ void MotorStop();
 // --- Motion ---
 void RobotIKControl(float vx, float vy, float omega);
 void Vector_Motion(float Vx, float Vy, float rot_V);
-void FC_Vector_Motion(float WVx, float WVy, float target_heading);
 
 // What the wheels were last asked for, for debugging: RobotIKControl's vx, vy
 // and omega (omega includes the gyro's heading correction). stopped after

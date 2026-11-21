@@ -3,9 +3,8 @@
 #include <ball_link.h>
 
 // ===== OLED =====
-// 128x64: top bar (y 0-10) with the gyro heading and page number, page body below.
+// 128x64: top bar (y 0-10) with the gyro heading, the body below.
 #define UI_BODY_Y 12
-int uiPage = 0;
 bool lineHolding = false;  // a line is limiting the motion (limitByLine)
 float planVx = 0.0f, planVy = 0.0f;  // what the plan wants, before the acceleration limit and lines, motor %
 
@@ -18,8 +17,6 @@ void drawTopBar() {
     display.setCursor(70, 0);
     display.print("LINE");
   }
-  display.setCursor(110, 0);
-  display.print(uiPage + 1);
   display.drawFastHLine(0, 10, SCREEN_WIDTH, SSD1306_WHITE);
 }
 
@@ -30,56 +27,45 @@ void drawGoal(char name, const GoalView& goal) {
   else display.printf("%c -", name);
 }
 
-void drawFacing();
-
 void drawPage() {
   display.clearDisplay();
   drawTopBar();
-  switch (uiPage) {
-    case 0:  // motion, plan, ball, goal, line
-      // what the wheels were last asked for (RobotIKControl), 0 when stopped
-      display.setCursor(0, UI_BODY_Y);
-      display.printf("vx %.0f vy %.0f w %.1f", motionCommand.vx, motionCommand.vy, motionCommand.omega);
-      // what the plan wants: its target, before the acceleration limit and any line
-      display.setCursor(0, UI_BODY_Y + 10);
-      display.printf("plan vx %.0f vy %.0f", planVx, planVy);
-      // ball from the sense board
-      display.setCursor(0, UI_BODY_Y + 20);
-      if (!ballData.linked) {
-        display.print("Ball: no link");
-      } else if (!ballData.seen) {
-        display.print("Ball: none");
-      } else {
-        display.print("Ball ");
-        display.print(ballData.angle, 0);
-        display.print(" I ");
-        display.print(ballData.intensity, 0);
-      }
-      // goals from the camera: Y(ellow) and B(lue), each its angle and the
-      // camera's distance (d), or "-" out of view. Raw angles: GOAL serial line
-      display.setCursor(0, UI_BODY_Y + 30);
-      if (!goalData.linked) {
-        // never heard from = still booting (or not plugged in); heard, then stopped = lost
-        display.print(goalData.received == 0 ? "Goal: waiting for cam" : "Goal: camera lost");
-      } else {
-        drawGoal('Y', goalData.yellow);
-        display.print(' ');
-        drawGoal('B', goalData.blue);
-      }
-      // line sensors over the link: which way (a) and how far from the middle
-      // (d, 1 = under the sensor ring); "hold" while it limits the motion
-      display.setCursor(0, UI_BODY_Y + 40);
-      if (!lineData.linked) {
-        display.print("Line: no link");
-      } else if (!lineData.seen) {
-        display.print(lineHolding ? "Line: none hold" : "Line: none");
-      } else {
-        display.printf("Line a%.0f d%.2f%s", lineData.angle, lineData.distance, lineHolding ? " hold" : "");
-      }
-      break;
-    case 1:  // faceGoalTest, see there: the FACE serial line on the screen
-      drawFacing();
-      break;
+  // motion, plan, ball, goal, line
+  // what the wheels were last asked for (RobotIKControl), 0 when stopped
+  display.setCursor(0, UI_BODY_Y);
+  display.printf("vx %.0f vy %.0f w %.1f", motionCommand.vx, motionCommand.vy, motionCommand.omega);
+  // what the plan wants: its target, before the acceleration limit and any line
+  display.setCursor(0, UI_BODY_Y + 10);
+  display.printf("plan vx %.0f vy %.0f", planVx, planVy);
+  // ball from the sense board
+  display.setCursor(0, UI_BODY_Y + 20);
+  if (!ballData.linked) {
+    display.print("Ball: no link");
+  } else if (!ballData.seen) {
+    display.print("Ball: none");
+  } else {
+    display.printf("Ball %.0f I %.0f", ballData.angle, ballData.intensity);
+  }
+  // goals from the camera: Y(ellow) and B(lue), each its angle and the
+  // camera's distance (d), or "-" out of view. Raw angles: GOAL serial line
+  display.setCursor(0, UI_BODY_Y + 30);
+  if (!goalData.linked) {
+    // never heard from = still booting (or not plugged in); heard, then stopped = lost
+    display.print(goalData.received == 0 ? "Goal: waiting for cam" : "Goal: camera lost");
+  } else {
+    drawGoal('Y', goalData.yellow);
+    display.print(' ');
+    drawGoal('B', goalData.blue);
+  }
+  // line sensors over the link: which way (a) and how far from the middle
+  // (d, 1 = under the sensor ring); "hold" while it limits the motion
+  display.setCursor(0, UI_BODY_Y + 40);
+  if (!lineData.linked) {
+    display.print("Line: no link");
+  } else if (!lineData.seen) {
+    display.print(lineHolding ? "Line: none hold" : "Line: none");
+  } else {
+    display.printf("Line a%.0f d%.2f%s", lineData.angle, lineData.distance, lineHolding ? " hold" : "");
   }
   display.display();
 }
@@ -87,73 +73,47 @@ void drawPage() {
 // ===== Get behind the ball =====
 // No real units: distances are in "radii" of a circle round the ball (where
 // the ball reads ORBIT_INTENSITY), speeds are motor percent.
-
-// How far away the ball is: exp((ORBIT_INTENSITY - intensity) / INTENSITY_FALLOFF) radii.
-// On the 2026-11-08 calibration (old board) the ball read about 15 at a hand's
-// width, 11.5 at about 60 cm and 7.7 at about 1.2 m. The 2026-11-21 board reads
-// 34.4, 13.0 and 6.1, so the three numbers below were rescaled to keep a hand's
-// width at 1.41 radii and 60 cm at 1.76, as before (1.2 m: 1.88, was 2.23).
-// With the old numbers a hand's width was 0.42 radii, deep inside the circle,
-// so it backed out, lined up, went in, backed out... Old numbers: 20.5, 16.5, 16.
-// Refitted without ports 6 and 8 (2026-11-21 11:04 spins) it reads 34.1, 11.5
-// and 7.3: still 1.41, 1.78 and 1.86 radii, so the numbers stay.
-// Then the circles made 1.3 times bigger (both ORBIT numbers lowered by
-// 97.8 x ln 1.3 = 25.7): from about 4-13 cm out from the robot to about
-// 13-44 cm, going by the calibration distances. A hand's width is now 1.09
-// radii. Much more and the biggest balloons (1.5 times: about 2 m), as the
-// intensity falls off slowly far away.
-// Then (2026-11-21, it came too close, a ball close behind it most of all) the
-// smallest set to about 25 cm out and the biggest to about 55 cm, by the 11:04
-// calibration's distances: 34.1 at 20 cm, 11.5 at 60, 7.3 at 120. A hand's
-// width is now 0.95 radii, just inside the smallest. These need a calibration
-// that reads like that one: the 16:19 run's ball read 8.4 at a hand's width,
-// which these put outside even the biggest circle.
+//
+// How far away the ball is: exp((ORBIT_INTENSITY - intensity) / INTENSITY_FALLOFF)
+// radii. Set for a calibration that reads 34 at a hand's width (20 cm), 11.5 at
+// 60 cm and 7.3 at 1.2 m (the 2026-11-21 11:04 one): a hand's width is then
+// 0.95 radii, 60 cm 1.20. A calibration with a weak ball (8 at a hand's width)
+// puts every ball outside even the biggest circle, so it comes in too close.
 //
 // The circle it goes round on grows the further round in front of the ball
 // the robot is, so it gives the ball more room the more it has to go round:
 // the smallest from behind the ball to beside it, then BEHIND_GROW bigger
 // for each 90 deg further round, until it reaches the biggest and stays
 // there. Each size is where the ball reads that intensity: lower = bigger
-// circle. A radius is the smallest circle's.
-constexpr float ORBIT_INTENSITY = 29.5f;         // the smallest circle, about 25 cm out (42.3, about
-                                                 // 13 cm, until 2026-11-21; 68.0 before that; 20.5 on
-                                                 // the old board: about 1.13 times the 22.5 it was
-                                                 // until 2026-11-15)
+// circle. A radius is the smallest circle's. Much bigger and the biggest
+// balloons (the intensity falls off slowly far away).
+constexpr float ORBIT_INTENSITY = 29.5f;         // the smallest circle, about 25 cm out
 constexpr float BEHIND_GROW = 0.5f;              // radii it grows for each 90 deg round past beside the ball
-constexpr float ORBIT_WIDEST_INTENSITY = 13.3f;  // the biggest, about 55 cm out: about 1.18 times the
-                                                 // smallest, which it reaches about 120 deg round
-                                                 // (180 = in front). 17.9 (about 44 cm) until
-                                                 // 2026-11-21; 43.6 before that, 16.5 on the old board
-constexpr float INTENSITY_FALLOFF = 97.8f;  // intensity lost each time the distance grows e (2.7) times.
-                                            // 16 on the old board
+constexpr float ORBIT_WIDEST_INTENSITY = 13.3f;  // the biggest, about 55 cm out: 1.18 times the smallest,
+                                                 // reached about 120 deg round (180 = in front)
+constexpr float INTENSITY_FALLOFF = 97.8f;  // intensity lost each time the distance grows e (2.7) times
 
 // Path
 constexpr float BEHIND_CONE_DEG = 12.0f;  // this close to straight behind the ball: line up and go in
 constexpr float LINEUP_GAIN = 20.0f;      // motor % per radius off the ball's line, near the line.
-                                          // Higher closes in faster but overshoots, as readings arrive late.
-                                          // 15, then 17 for the 1.13 times wider circle, 20 to close in faster
+                                          // Higher closes in faster but overshoots, as readings arrive late
 constexpr float ORBIT_PULL = 3.0f;        // how hard it steers back out when inside the circle
 
-// Speeds, motor percent
-// The top speeds stay under MOTOR_SPEED_LIMIT (100), the wheels' cap: a wheel
-// at the cap has nothing left for turning, so the heading correction would
-// lose its hold (driving at 45 deg, say, two wheels take all of the speed).
-// 85 leaves it 15. They were 75, with the cap at 75 too, until 2026-11-15.
-// 2026-11-21: everything slowed down, about half, for testing the new board.
-// The numbers before are in brackets.
-constexpr float CRUISE_SPEED = 45.0f;  // top speed, out in the open (85)
-constexpr float ARC_SPEED = 45.0f;     // round the circle (85)
-constexpr float NEAR_SPEED = 45.0f;    // round the circle when the ball is close beside or behind (85)
+// Speeds, motor percent. The top speeds stay under MOTOR_SPEED_LIMIT (100), the
+// wheels' cap: a wheel at the cap has nothing left for turning, so the heading
+// correction would lose its hold. Slowed to about half for testing the new board.
+constexpr float CRUISE_SPEED = 45.0f;  // top speed, out in the open
+constexpr float ARC_SPEED = 45.0f;     // round the circle
+constexpr float NEAR_SPEED = 45.0f;    // round the circle when the ball is close beside or behind
 constexpr float NEAR_RADII = 1.5f;
-constexpr float PUSH_SPEED = 35.0f;    // top speed going in once behind the ball. Lower = gentler (45, then 60, 55)
+constexpr float PUSH_SPEED = 35.0f;    // top speed going in once behind the ball. Lower = gentler
 constexpr float MIN_SPEED = 22.0f;     // slowest it drives, e.g. reaching the ball. Lower and the
                                        // motors stop moving the robot, so it stops short
-constexpr float CARRY_SPEED = 30.0f;   // with the ball (30, then 45, 40)
+constexpr float CARRY_SPEED = 30.0f;   // with the ball
 constexpr float CARRY_LOOKAHEAD = 0.3f;  // radii ahead to steer at while carrying
-constexpr float RAMP = 0.75f;          // radii it takes to slow from cruise speed. 0.6 at a cruise of 75:
-                                       // stopping takes speed squared, so 85 needs (85/75)^2 times as far.
-                                       // Left at 0.75 at 45: it just starts slowing earlier than it needs to
-constexpr float ACCEL = 500.0f;        // motor percent per second (750 until 2026-11-15, then 1000)
+constexpr float RAMP = 0.75f;          // radii it takes to slow from cruise speed (stopping takes
+                                       // speed squared, so faster needs longer)
+constexpr float ACCEL = 500.0f;        // motor percent per second
 
 // Robot frame, in radii: +y = the way the robot faces, +x = its right (0 deg of
 // ballData.angle), the same as Vector_Motion
@@ -429,7 +389,7 @@ void sendRecording() {
 // towards it. The camera's angle for the goal becomes a heading round the
 // field (gyro), held between camera frames and for GOAL_HOLD_MS after the goal
 // drops out of view (a robot in front of it, say). After that it faces the
-// field's forward (90), as before.
+// field's forward (90).
 //
 // It never faces more than GOAL_FACE_LIMIT_DEG either side of the field's
 // forward (the way it faced when the gyro zeroed), so a goal behind it or a
@@ -583,47 +543,17 @@ void goBehindBall() {
   Vector_Motion(velocity.x, velocity.y, 0.0f);
 }
 
-// ===== Line test =====
-// Drives forward at FORWARD_SPEED with a line as its limit (limitByLine): at
-// a line it should stop with its middle inside the line and stay there.
-constexpr float FORWARD_SPEED = 50.0f;  // motor percent
-
-void lineAvoidTest() {
-  Vec v{0.0f, FORWARD_SPEED};
-  planVx = v.x;
-  planVy = v.y;
-  limitByLine(millis(), &v);
-  if (norm(v) < 1.0f) MotorStop();
-  else Vector_Motion(v.x, v.y, 0.0f);
-}
-
-// ===== Face the goal test =====
-// Sits still and turns to face the attack goal, exactly as goBehindBall does
-// (goalFacingHeading, then Vector_Motion's heading correction) but with no
-// driving, to see whether the turning itself gets there. Instead of
-// goBehindBall() in loop(). The FACE serial line (every 50 ms, in every mode)
-// has the numbers; SW2 shows them on the OLED.
-//
-// FACE's off is the camera's own word, without the gyro: how far the goal is
-// from straight ahead (+ = it's to the left). 0 means it faces the goal. Once
-// it has settled:
-//  - off about 0: the turning works. If it faces off the goal while driving
-//    but not here, the driving pushes it round (and the heading correction
-//    is too weak to hold it): look at off and error in a goBehindBall run.
-//  - error stays over 2 with omega not 0 but the robot not turning: omega
-//    is too small to turn the wheels from standing.
+// ===== FACE line =====
+// How it's facing the attack goal, every 50 ms. off is the camera's own word,
+// without the gyro: how far the goal is from straight ahead (+ = it's to the
+// left), 0 = facing it. Once it has settled:
+//  - off about 0: the turning works.
+//  - error stays over the threshold with omega not 0 but the robot not
+//    turning: omega is too small to turn the wheels from standing.
 //  - error about 0 but off not: the heading it's told to face is wrong; goal
 //    (the camera and gyro's heading for it) should match target. Unless it
 //    says "limit": the goal is past GOAL_FACE_LIMIT_DEG from the field's
-//    forward, so it stops at the limit. Turn the robot so the start screen's
-//    "Blue goal at" is within it (45-135) before pressing the button.
-void faceGoalTest() {
-  uiPage = 1;  // the OLED page for this test
-  robot.robot_heading = goalFacingHeading();
-  Vector_Motion(0.0f, 0.0f, 0.0f);
-}
-
-// What FACE and the OLED page show
+//    forward, so it stops at the limit.
 struct Facing {
   bool seen;
   float off;      // camera: goal's angle round the robot - 90 (+ = left)
@@ -650,30 +580,14 @@ void printFacing() {
   if (millis() - lastPrint < 50) return;
   lastPrint = millis();
   const Facing f = facing();
+  const float omega = motionCommand.stopped ? 0.0f : motionCommand.omega;
   if (f.seen) {
     Serial.printf("FACE: seen=1 off=%.1f goal=%.1f%s target=%.1f heading=%.1f error=%.1f omega=%.1f\n",
-                  f.off, f.goal, f.limited ? " limit" : "", f.target, f.heading, f.error,
-                  motionCommand.stopped ? 0.0f : motionCommand.omega);
+                  f.off, f.goal, f.limited ? " limit" : "", f.target, f.heading, f.error, omega);
   } else {
     Serial.printf("FACE: seen=0 target=%.1f heading=%.1f error=%.1f omega=%.1f\n", f.target, f.heading,
-                  f.error, motionCommand.stopped ? 0.0f : motionCommand.omega);
+                  f.error, omega);
   }
-}
-
-void drawFacing() {
-  const Facing f = facing();
-  display.setCursor(0, UI_BODY_Y);
-  display.print("Face goal test");
-  display.setCursor(0, UI_BODY_Y + 10);
-  if (f.seen) display.printf("off %.1f%s", f.off, f.limited ? "  LIMIT" : "");
-  else display.print("goal not seen");
-  display.setCursor(0, UI_BODY_Y + 20);
-  if (f.seen) display.printf("goal %.0f tgt %.0f", f.goal, f.target);
-  else display.printf("tgt %.0f", f.target);
-  display.setCursor(0, UI_BODY_Y + 30);
-  display.printf("head %.0f err %.1f", f.heading, f.error);
-  display.setCursor(0, UI_BODY_Y + 40);
-  display.printf("omega %.1f", motionCommand.stopped ? 0.0f : motionCommand.omega);
 }
 
 // ===== Main =====
@@ -809,17 +723,9 @@ void setup() {
 void loop() {
   update_gyro_sensor();
   update_ball_data();
-  //update_camera();  if (Serial.available() && Serial.read() == 'd') sendRecording();
+  // update_camera();
+  if (Serial.available() && Serial.read() == 'd') sendRecording();  // tools/read_runs.py asks with 'd'
   goBehindBall();
-  // if(abs(90-ballData.angle)<5) {
-  //   Vector_Motion(0, 30, 0.0);
-  // } else {
-  //   MotorStop();
-  // }
-  // Vector_Motion(0, 30, 0.0f);
-  
-  // lineAvoidTest();  // line avoiding test, instead of going for the ball
-  // faceGoalTest();   // sits still and turns to face the goal, instead of going for the ball
   print_motion();  // MOVE: vx vy omega every 50 ms, whatever is driving
   printFacing();   // FACE: how far it is from facing the goal, every 50 ms
   print_camera_timing();  // CAMTIME: interrupt and read cost, message gaps, once a second

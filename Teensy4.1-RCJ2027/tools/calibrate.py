@@ -45,9 +45,8 @@ TURN_DEG = 370  # a little over one turn, so every direction is covered
 MIN_TURN_DEG = 340
 MAX_SPIN_SECONDS = 40
 TIMED_SPIN_SECONDS = 12  # without the gyro: one steady turn in about 10 s
-# A spin whose ball started further than this from straight ahead is redone
-# (the fit counts from there). On 2026-11-21 the 11:04 spins started within
-# 3 deg; the 16:10 ones 166-178 deg round, the ball behind, and the fit was junk.
+# A spin whose ball started further than this from straight ahead is redone:
+# the fit counts from there (good spins start within a few degrees)
 START_LIMIT_DEG = 30
 BINS = 32  # directions, 11.25 deg apart
 MAX_EMPTY_BINS = 8  # filled in from their neighbours
@@ -60,7 +59,6 @@ HEADING = re.compile(r" hdg=(-?[\d.]+)")
 # apart, so the gyro heading that matches them is about half a line earlier
 HEADING_LAG = 0.55
 # The ball's direction from the robot changes the same way as the gyro heading
-# (+1 on all 23 spins from 2026-11-07 and 08, against the old board's readings)
 GYRO_SIGN = 1
 # Same as in src/sense.cpp
 ACTIVE = 0.03  # ACTIVE_SAMPLE_FRACTION
@@ -72,8 +70,7 @@ FAR_INTENSITY_SCALE = 0.1
 # so a port low more than STUCK_TIME isn't seeing the ball.
 STUCK_TIME = 0.6
 # The near spin counts this many times in the fit: a ball close in matters most
-# and is the hardest to get right (2026-11-21: near front corners 24 -> 14 deg
-# off, far about the same)
+# and is the hardest to get right
 NEAR_WEIGHT = 3.0
 GAIN_MIN, GAIN_MAX = 0.05, 5.0
 
@@ -334,7 +331,7 @@ def record(port):
 
 def load(path):
     """[(name, cm, lines, front)], front = the spin started with the ball
-    straight in front (recordings from before 2026-11-21 didn't ask for that)."""
+    straight in front (older recordings don't say, so they count as not)."""
     spins = []
     for line in path.read_text().splitlines():
         rec = json.loads(line)
@@ -393,15 +390,13 @@ def starts_in_front(lines, board):
 def fit_ports(spins, board):
     """(degrees, kinds, gains) per port from the gyro spins that started with
     the ball straight in front, or None without any. The receivers (kinds) are
-    the board's, from include/ball_ports.h (0 = off there): never worked out
+    the board's, from include/ball_ports.h (0 = off there), never worked out
     from the spins. refine_ports() fits each port's angle and gain (its weight
-    in the direction) to the gyro, the gain shared with its mirror image on the
-    other side (mirrors()), so left and right count the same; starting from the
-    board's angles and from
-    spans(). On 2026-11-21, held out, the fitted gains took a near ball at the
-    front corners from 24 to 14 deg off: the bunched front ports all read full
-    close up and pulled it their way. A port that looks stuck low or never sees
-    the ball is only reported, never turned off here."""
+    in the direction) to the gyro, starting from the board's angles and
+    spans(), kept mirror images left and right (mirrors()). The gains matter
+    for a near ball: the bunched front ports all read full close up and would
+    pull it their way. A port that looks stuck low or never sees the ball is
+    only reported, never turned off here."""
     rows = [(b, on, t, NEAR_WEIGHT if name == "near" else 1.0)
             for name, _, lines, front in spins if front for b, on, t in bearings(lines)]
     if len(rows) < 20:

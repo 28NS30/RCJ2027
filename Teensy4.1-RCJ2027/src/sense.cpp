@@ -102,11 +102,10 @@ float meanTime(int i) {
 // Direction and raw intensity come from the 40 kHz ports, with the 38 kHz
 // ports fading in only as the 40 kHz ones lose the ball (see FAR_SUM40).
 // Raw intensity is the mean detection time over the 40 kHz ports, as a
-// percentage of every one seeing the whole burst: from about 12-25 at 60 cm
-// to 43-53 at 15 cm on the 2026-11-06 recording, where all 16 ports read
-// 53-62 and 72-76. It varies with direction (one 40 kHz port or two seeing
-// the ball), which tools/calibrate.py measures in a few spins and
-// ball_intensity.h takes back out.
+// percentage of every one seeing the whole burst: with a charged ball about
+// 34 at a hand's width, 11.5 at 60 cm and 7 at 1.2 m. It varies with direction
+// (one 40 kHz port or two seeing the ball), which tools/calibrate.py measures
+// in a few spins and ball_intensity.h takes back out.
 Ball estimateBall() {
   float x40 = 0.0f, y40 = 0.0f, weight40 = 0.0f, time40 = 0.0f;
   float x38 = 0.0f, y38 = 0.0f, weight38 = 0.0f, time38 = 0.0f;
@@ -175,7 +174,7 @@ void sendLine(uint32_t channels) {
   ACT_LINK.write(bytes, ball_link::encodeLine(channels, sequence++, bytes));
 }
 
-// For tools/calibrate.py and tools/analyze_ball.py. Per port 1-16: c = counts from the latest window
+// For tools/calibrate.py. Per port 1-20: c = counts from the latest window
 // (out of s samples), on = percent of recent windows that saw the ball,
 // t = mean fraction of the window seeing the ball, in thousandths.
 // hdg = the act board's gyro heading, when one has arrived lately.
@@ -200,7 +199,7 @@ void printRaw() {
 void setup() {
   core_sense_init();
   setupPorts();
-  analogWrite(LS_BRIGHTNESS, 255); // line sensor LED brightness (0-255), as in src/line_sensing.cpp
+  analogWrite(LS_BRIGHTNESS, 255); // line sensor LED brightness (0-255)
 }
 
 void loop() {

@@ -17,7 +17,7 @@
 // 20 IR ports on the 2026-11 board, port N is out N on the board and index
 // N-1. Which way each points and which receiver it has (TSSP4038 38 kHz ->
 // far, TSOP4840 40 kHz -> near) are in include/ball_ports_cal.h, fitted by
-// tools/calibrate.py (src/sense_simple.cpp uses the fixed include/ball_ports.h)
+// tools/calibrate.py from the board's table in include/ball_ports.h
 #define IR_COUNT 20
 #define LS_BRIGHTNESS 24
 

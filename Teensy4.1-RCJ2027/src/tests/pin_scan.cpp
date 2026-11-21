@@ -1,5 +1,5 @@
 // Pin scan for the act board: finds where the goal camera's TX wire lands.
-// Build with program_name = pin_scan in platformio.ini, upload, and open the
+// Build with program_name = tests/pin_scan in platformio.ini, upload, and open the
 // serial monitor (115200). Each second it watches every free pin, plus the
 // camera's pins 15 and 14, and prints how each one behaved; the OLED shows
 // the verdict. Put program_name back to act afterwards.

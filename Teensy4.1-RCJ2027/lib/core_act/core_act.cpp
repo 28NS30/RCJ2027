@@ -127,8 +127,8 @@ void core_act_init() {
     attachInterrupt(digitalPinToInterrupt(PIN_0), onLineSignal, RISING);
     attachInterrupt(digitalPinToInterrupt(PIN_1), onLineSignal, RISING);
 
-    // Pulled up: with nothing driving it, it reads HIGH = no ball. A plain
-    // input floated and read LOW (have the ball) all the time on 2026-11-21
+    // Pulled up: with nothing driving it, it reads HIGH = no ball (a plain
+    // input floats and can read LOW, have the ball, all the time)
     pinMode(BALL_POSESSION, INPUT_PULLUP);
 
     Wire.begin();
@@ -252,8 +252,6 @@ void update_ball_data() {
     lastSeen = ball.seen;
     // Sense sends degrees from the front, counter-clockwise (the way its ports
     // are numbered); here 90 = ahead, CCW positive, 0 = right, as Vector_Motion.
-    // (Read as clockwise until 2026-11-14, with x flipped into Vector_Motion
-    // to make up for it.)
     const float angle = fmodf(90.0f + ball.directionDeg, 360.0f);
     ballData.angle = angle;
     ballData.intensity = ball.intensity;
@@ -429,9 +427,7 @@ static float currentHeading() {
 //    turn the robot at all) plus P_factor per degree of error. The kick fades
 //    as it turns, gone by kick_fade_dps: it gets it going and never pushes a
 //    turn that's already under way. Standing, omega grows steadily with the
-//    error: 19 at 6 deg, 21 at 10, 38.5 at 45. (Until 2026-11-21 it was the
-//    larger of the kick and P alone, while turning under 10 deg a second: a
-//    flat 16 out to 32 deg, and P alone as soon as it turned faster.)
+//    error: 19 at 6 deg, 21 at 10, 38.5 at 45.
 //  - Within heading_threshold it settles: no correction until the error is
 //    over heading_resume again (if that's the larger), so a small overshoot is
 //    left alone instead of being kicked back.
@@ -464,8 +460,8 @@ void RobotIKControl(float vx, float vy, float omega) {
                                0.707f * vx - 0.707f * vy + omega,
                                0.707f * vx + 0.707f * vy + omega};
   // A wheel past MOTOR_SPEED_LIMIT: all four down together, so it keeps its
-  // direction and turn. Cut off one at a time (as until 2026-11-21) it went
-  // off at an angle: 90 deg off heading, driving at 45 deg, wheel 4 asked 106.
+  // direction and turn. Cut off one at a time it would go off at an angle (90
+  // deg off heading, driving at 45 deg, wheel 4 asks for 106).
   float most = 0.0f;
   for (float w : wheel) most = fmaxf(most, fabsf(w));
   const float scale = most > MOTOR_SPEED_LIMIT ? MOTOR_SPEED_LIMIT / most : 1.0f;
@@ -477,19 +473,6 @@ void RobotIKControl(float vx, float vy, float omega) {
 void Vector_Motion(float Vx, float Vy, float rot_V) {
   robot.robot_heading = 90.0f + remainderf(robot.robot_heading + rot_V - 90.0f, 360.0f);
   RobotIKControl(Vx, Vy, headingCorrection(robot.robot_heading));
-}
-
-// Field-centric motion: (WVx, WVy) in field frame, robot turns to target_heading
-void FC_Vector_Motion(float WVx, float WVy, float target_heading) {
-  // Rotate by the *current* heading so translation stays field-aligned while turning
-  float rad = (currentHeading() - 90.0f) * DEG_TO_RAD;
-  float cos_h = cosf(rad);
-  float sin_h = sinf(rad);
-
-  float robot_vx =  WVx * cos_h + WVy * sin_h;
-  float robot_vy = -WVx * sin_h + WVy * cos_h;
-
-  RobotIKControl(robot_vx, robot_vy, headingCorrection(target_heading));
 }
 
 void print_motion() {

@@ -3,10 +3,9 @@
 #include <stdint.h>
 
 // The 2026-11 board's 20 IR ports, port N = out N on the board (index N - 1),
-// as in upstream's src/ir_sensing.cpp. Edited by hand. src/sense_simple.cpp
-// uses it as it is. tools/calibrate.py takes the receivers from here for
-// sense.cpp's fitted table (include/ball_ports_cal.h), and starts its angles
-// from here, so the receivers are never worked out from a calibration run.
+// as in upstream's src/ir_sensing.cpp. Edited by hand. tools/calibrate.py
+// takes the receivers from here for sense.cpp's fitted table
+// (include/ball_ports_cal.h) and starts its angles from here.
 //
 // Degrees: which way each port points, counter-clockwise from straight ahead
 // (upstream counts from the right, 90 = front: these are theirs minus 90).

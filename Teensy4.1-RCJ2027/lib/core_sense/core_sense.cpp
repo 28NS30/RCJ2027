@@ -46,7 +46,7 @@ void core_sense_init() {
     pinMode(PIN_1, OUTPUT);
     set_line_flag(false);
     pinMode(LS_BRIGHTNESS, OUTPUT);
-    analogWriteFrequency(LS_BRIGHTNESS, 20000); // 20 kHz, as in src/line_sensing.cpp (was 200 kHz)
+    analogWriteFrequency(LS_BRIGHTNESS, 20000); // 20 kHz, as in src/tests/line_sensing.cpp
 
     pinMode(LS_S0, OUTPUT);
     pinMode(LS_S1, OUTPUT);
