@@ -4,6 +4,8 @@ GyroData gyroData;
 RobotState robot;
 BallData ballData;
 LineData lineData;
+SonarData sonarData;
+CalData calData;
 GoalData goalData;
 MotionCommand motionCommand;
 // --- OLED OBJECT ---
@@ -211,6 +213,12 @@ void update_gyro_sensor(){
   }
 }
 
+void send_cal(uint8_t command, uint8_t spin) {
+  static uint8_t sequence = 0;
+  uint8_t bytes[ball_link::CAL_MESSAGE];
+  SENSE_LINK.write(bytes, ball_link::encodeCal(command, spin, sequence++, bytes));
+}
+
 // Reads everything the sense board has sent and keeps the newest ball and
 // line sensor channels
 void update_ball_data() {
@@ -219,11 +227,25 @@ void update_ball_data() {
   static bool received = false, lineReceived = false;
   static uint8_t lastSequence = 0;
   static bool lastSeen = false;
-  static uint32_t lastMs = 0, lineMs = 0;
+  static uint32_t lastMs = 0, lineMs = 0, sonarMs = 0;
   static uint32_t badSoFar = 0;
 
   while (SENSE_LINK.available()) {
     if (!parser.feed(SENSE_LINK.read())) continue;
+    if (parser.type() == ball_link::MSG_CAL_STATUS) {
+      ball_link::CalStatus status;
+      if (!ball_link::decodeCalStatus(parser.payload(), parser.length(), &status)) continue;
+      calData.state = status.state;
+      calData.spin = status.spin;
+      calData.readings = status.readings;
+      calData.raw = status.raw;
+      calData.updates++;
+      continue;
+    }
+    if (parser.type() == ball_link::MSG_SONAR) {
+      if (ball_link::decodeSonar(parser.payload(), parser.length(), sonarData.cm)) sonarMs = millis();
+      continue;
+    }
     if (parser.type() == ball_link::MSG_LINE) {
       uint16_t channels;
       if (!ball_link::decodeLine(parser.payload(), parser.length(), &channels)) continue;
@@ -256,6 +278,7 @@ void update_ball_data() {
     ballData.angle = angle;
     ballData.intensity = ball.intensity;
     ballData.confidence = ball.confidence;
+    ballData.far = ball.far;
     ballData.received++;
   }
   ballData.dropped += parser.badMessages() - badSoFar;
@@ -264,6 +287,7 @@ void update_ball_data() {
   ballData.linked = received && millis() - lastMs < 50;
   ballData.seen = ballData.linked && lastSeen;
   lineData.linked = lineReceived && millis() - lineMs < 50;
+  sonarData.linked = sonarMs != 0 && millis() - sonarMs < 200;
   lineData.seen = lineData.linked && lineData.channels != 0;
 }
 

@@ -3,9 +3,11 @@
 #include <ball_link.h>
 
 // ===== OLED =====
-// 128x64: top bar (y 0-10) with the gyro heading, the body below.
-#define UI_BODY_Y 12
+// 128x64: top bar (y 0-9) with the gyro heading, then six rows of 9 px.
+#define UI_BODY_Y 11
+#define UI_ROW 9
 bool lineHolding = false;  // a line is limiting the motion (limitByLine)
+int linesHeld = 0;  // how many lines are limiting the motion: 2 = in a corner
 float planVx = 0.0f, planVy = 0.0f;  // what the plan wants, before the acceleration limit and lines, motor %
 
 void drawTopBar() {
@@ -17,7 +19,21 @@ void drawTopBar() {
     display.setCursor(70, 0);
     display.print("LINE");
   }
-  display.drawFastHLine(0, 10, SCREEN_WIDTH, SSD1306_WHITE);
+  display.drawFastHLine(0, 9, SCREEN_WIDTH, SSD1306_WHITE);
+}
+
+// "F57 R- B300 L12": cm to whatever is front, right, back and left, "-" = no echo
+void sonarText(char* out, size_t size) {
+  if (!sonarData.linked) {
+    snprintf(out, size, "Sonar: no link");
+    return;
+  }
+  const char side[4] = {'F', 'R', 'B', 'L'};
+  size_t used = 0;
+  for (int i = 0; i < 4 && used < size; i++) {
+    if (sonarData.cm[i] == ball_link::SONAR_NONE) used += snprintf(out + used, size - used, "%s%c-", i ? " " : "", side[i]);
+    else used += snprintf(out + used, size - used, "%s%c%u", i ? " " : "", side[i], sonarData.cm[i]);
+  }
 }
 
 // "Y 90 d106" (d = the camera's radius, higher = farther), or "Y -" when the
@@ -30,25 +46,25 @@ void drawGoal(char name, const GoalView& goal) {
 void drawPage() {
   display.clearDisplay();
   drawTopBar();
-  // motion, plan, ball, goal, line
+  // motion, plan, ball, goal, line, sonar
   // what the wheels were last asked for (RobotIKControl), 0 when stopped
   display.setCursor(0, UI_BODY_Y);
   display.printf("vx %.0f vy %.0f w %.1f", motionCommand.vx, motionCommand.vy, motionCommand.omega);
   // what the plan wants: its target, before the acceleration limit and any line
-  display.setCursor(0, UI_BODY_Y + 10);
+  display.setCursor(0, UI_BODY_Y + 1 * UI_ROW);
   display.printf("plan vx %.0f vy %.0f", planVx, planVy);
   // ball from the sense board
-  display.setCursor(0, UI_BODY_Y + 20);
+  display.setCursor(0, UI_BODY_Y + 2 * UI_ROW);
   if (!ballData.linked) {
     display.print("Ball: no link");
   } else if (!ballData.seen) {
     display.print("Ball: none");
   } else {
-    display.printf("Ball %.0f I %.0f", ballData.angle, ballData.intensity);
+    display.printf("Ball %.0f I %.0f%s", ballData.angle, ballData.intensity, ballData.far ? " far" : "");
   }
   // goals from the camera: Y(ellow) and B(lue), each its angle and the
   // camera's distance (d), or "-" out of view. Raw angles: GOAL serial line
-  display.setCursor(0, UI_BODY_Y + 30);
+  display.setCursor(0, UI_BODY_Y + 3 * UI_ROW);
   if (!goalData.linked) {
     // never heard from = still booting (or not plugged in); heard, then stopped = lost
     display.print(goalData.received == 0 ? "Goal: waiting for cam" : "Goal: camera lost");
@@ -59,63 +75,129 @@ void drawPage() {
   }
   // line sensors over the link: which way (a) and how far from the middle
   // (d, 1 = under the sensor ring); "hold" while it limits the motion
-  display.setCursor(0, UI_BODY_Y + 40);
+  display.setCursor(0, UI_BODY_Y + 4 * UI_ROW);
   if (!lineData.linked) {
     display.print("Line: no link");
   } else if (!lineData.seen) {
-    display.print(lineHolding ? "Line: none hold" : "Line: none");
+    display.print(linesHeld > 1 ? "Line: none corner" : lineHolding ? "Line: none hold" : "Line: none");
   } else {
-    display.printf("Line a%.0f d%.2f%s", lineData.angle, lineData.distance, lineHolding ? " hold" : "");
+    display.printf("Line a%.0f d%.2f%s", lineData.angle, lineData.distance,
+                   linesHeld > 1 ? " corner" : lineHolding ? " hold" : "");
   }
+  // ultrasonics: cm front, right, back, left
+  char sonar[24];
+  sonarText(sonar, sizeof(sonar));
+  display.setCursor(0, UI_BODY_Y + 5 * UI_ROW);
+  display.print(sonar);
   display.display();
 }
 
 // ===== Get behind the ball =====
-// No real units: distances are in "radii" of a circle round the ball (where
-// the ball reads ORBIT_INTENSITY), speeds are motor percent.
+// By the ball's direction. The direction is good all the way round; the
+// intensity is only a distance with the ball in front. To the side and behind,
+// one 40 kHz port sees the ball at a time: it reads about the same from 20 cm
+// to 40 cm, and between two ports a ball a hand away reads like one at 60 cm.
+// (src/act_circle.cpp is the older way: a circle sized from the intensity.)
 //
-// How far away the ball is: exp((ORBIT_INTENSITY - intensity) / INTENSITY_FALLOFF)
-// radii. Set for a calibration that reads 34 at a hand's width (20 cm), 11.5 at
-// 60 cm and 7.3 at 1.2 m (the 2026-11-21 11:04 one): a hand's width is then
-// 0.95 radii, 60 cm 1.20. A calibration with a weak ball (8 at a hand's width)
-// puts every ball outside even the biggest circle, so it comes in too close.
+// With the ball close, which way it drives depends only on where the ball is
+// round the robot (degrees from straight ahead, either side):
 //
-// The circle it goes round on grows the further round in front of the ball
-// the robot is, so it gives the ball more room the more it has to go round:
-// the smallest from behind the ball to beside it, then BEHIND_GROW bigger
-// for each 90 deg further round, until it reaches the biggest and stays
-// there. Each size is where the ball reads that intensity: lower = bigger
-// circle. A radius is the smallest circle's. Much bigger and the biggest
-// balloons (the intensity falls off slowly far away).
-constexpr float ORBIT_INTENSITY = 29.5f;         // the smallest circle, about 25 cm out
-constexpr float BEHIND_GROW = 0.5f;              // radii it grows for each 90 deg round past beside the ball
-constexpr float ORBIT_WIDEST_INTENSITY = 13.3f;  // the biggest, about 55 cm out: 1.18 times the smallest,
-                                                 // reached about 120 deg round (180 = in front)
-constexpr float INTENSITY_FALLOFF = 97.8f;  // intensity lost each time the distance grows e (2.7) times
+//   ball at               forward                sideways
+//   0 to GO               SPEED                  small, to centre it (LINEUP_GAIN)
+//   GO to STOP            fading to none         up to LINEUP_SPEED towards it
+//   STOP to SLIDE         none                   LINEUP_SPEED, fading out by SLIDE
+//   BACK to BACK_FULL     none to SPEED back     none
+//   BACK_FULL to BESIDE   SPEED back             none
+//   BESIDE to 180         back fading to none    away from it, up to OUT_SPEED
+//
+// So from in front of the ball it slides clear of it, drives straight back
+// past it, slides in behind it and comes forward. Straight lines, because the
+// readings arrive late: going round a ball 20 cm away at speed, the ball's
+// direction has moved on some 30 degrees by the time it's acted on, which a
+// circle can't take (it cuts in or swings wide) and a straight pass can.
+//
+// With the ball not close it drives at SPEED for the ball, turned a little
+// further from straight ahead (LEAD) so it comes up beside the ball, not at
+// it. In between it blends the two by how close the ball is.
+//
+// How close: from the intensity, but held. It goes up at once and comes down
+// slowly (CLOSE_FALL), because a high reading is always a close ball and a low
+// one may only be the ball between two ports. And with the ball behind the
+// robot it's taken to be at least a little close (BEHIND_CLOSE), as backing
+// into it is the worst it can do.
+//
+// How tight it goes round is set by how late it counts the ball as close
+// (CLOSE_FULL_INTENSITY: it keeps heading for the ball until then) and by how
+// soon it stops backing and comes in (BACK_DEG, STOP_DEG, STOP_OPEN_DEG).
+// Tighter costs hits: nothing tells it a ball 15 cm to the side from one at
+// 40 cm, so the closer it cuts in, the more often the ball is nearer than it
+// took it to be.
+constexpr float GO_DEG = 8.0f;       // ball this close to straight ahead: forward at full
+constexpr float STOP_DEG = 40.0f;    // ball this far off, and close: no forward, only sliding.
+                                     // Lower lines up more exactly but ends further behind the ball
+constexpr float STOP_OPEN_DEG = 50.0f;  // the same with the ball not close: it can come forward from
+                                        // further off the ball's line while it still has room
+constexpr float BACK_DEG = 75.0f;    // further off than this it backs away.
+                                     // Higher stops backing sooner: less far behind the ball
+constexpr float BACK_FULL_DEG = 100.0f;  // backing at SPEED from here round, easing off in step down
+                                         // to BACK_DEG. So it starts to slow while the ball is still
+                                         // beside it: at 90 it sailed on well behind the ball
+constexpr float SLIDE_DEG = 80.0f;   // the slide in behind the ball starts here, full by STOP
+constexpr float BESIDE_DEG = 135.0f; // from BACK_FULL round to here: straight back. Past here it
+                                     // slides away from the ball more and backs less. Higher passes
+                                     // a ball that starts behind it closer
+static_assert(GO_DEG < STOP_DEG && STOP_DEG <= STOP_OPEN_DEG && STOP_OPEN_DEG < BACK_DEG && STOP_OPEN_DEG < SLIDE_DEG &&
+              BACK_DEG < BACK_FULL_DEG && SLIDE_DEG <= 90.0f && BESIDE_DEG > BACK_FULL_DEG && BESIDE_DEG < 150.0f, "the angles must be in order");
+constexpr float LINEUP_GAIN = 130.0f;     // motor % sideways with the ball 90 deg off ahead, less in
+                                          // step (the sine): 34 at 15 deg. Higher closes in faster but
+                                          // overshoots, as readings arrive late
+constexpr float LINEUP_DAMPING = 0.3f;    // takes this much of its sideways speed off the slide. The
+                                          // readings arrive late, so it has slid further than they say:
+                                          // this brakes it before it overshoots. 0 = no braking
+constexpr float LINEUP_SPEED = 45.0f;     // fastest it slides sideways lining up (motor %)
+constexpr float SIDE_HOLD_DEG = 15.0f;    // ball this close to straight behind the robot: keeps going
+                                          // round the way it was. The rear readings sit at about +-169
+                                          // whichever side the ball is, so this has to cover them, or a
+                                          // ball behind flips it left and right
 
-// Path
-constexpr float BEHIND_CONE_DEG = 12.0f;  // this close to straight behind the ball: line up and go in
-constexpr float LINEUP_GAIN = 20.0f;      // motor % per radius off the ball's line, near the line.
-                                          // Higher closes in faster but overshoots, as readings arrive late
-constexpr float ORBIT_PULL = 3.0f;        // how hard it steers back out when inside the circle
+// How close the ball is, 0 to 1
+constexpr float CLOSE_FROM_INTENSITY = 14.0f;  // this or lower: not close (0), about 60 cm
+constexpr float CLOSE_FULL_INTENSITY = 34.0f;  // this or higher: close (1): about what one port reads
+                                               // full. In between in step. Higher = goes round tighter
+static_assert(CLOSE_FROM_INTENSITY < CLOSE_FULL_INTENSITY, "CLOSE_FROM_INTENSITY must be the lower");
+constexpr float CLOSE_FALL = 40.0f;    // intensity a second the held reading comes down by: about
+                                       // half a second from close to not. Faster forgets a close ball
+                                       // sooner between ports; slower is later to see it has gone
+constexpr float BEHIND_CLOSE = 0.3f;   // with the ball behind the robot (150 or more; fading in from
+                                       // BESIDE_DEG) it's at least this close
+// Not close: drives for the ball's direction turned further from ahead by
+// LEAD times it, up to LEAD_MAX_DEG
+constexpr float LEAD = 0.5f;
+constexpr float LEAD_MAX_DEG = 22.0f;  // about the way to pass 23 cm beside a ball 60 cm away
 
-// Speeds, motor percent. The top speeds stay under MOTOR_SPEED_LIMIT (100), the
-// wheels' cap: a wheel at the cap has nothing left for turning, so the heading
-// correction would lose its hold. Slowed to about half for testing the new board.
-constexpr float CRUISE_SPEED = 45.0f;  // top speed, out in the open
-constexpr float ARC_SPEED = 45.0f;     // round the circle
-constexpr float NEAR_SPEED = 45.0f;    // round the circle when the ball is close beside or behind
-constexpr float NEAR_RADII = 1.5f;
-constexpr float PUSH_SPEED = 35.0f;    // top speed going in once behind the ball. Lower = gentler
-constexpr float MIN_SPEED = 22.0f;     // slowest it drives, e.g. reaching the ball. Lower and the
-                                       // motors stop moving the robot, so it stops short
-constexpr float CARRY_SPEED = 30.0f;   // with the ball
-constexpr float CARRY_LOOKAHEAD = 0.3f;  // radii ahead to steer at while carrying
-constexpr float RAMP = 0.75f;          // radii it takes to slow from cruise speed (stopping takes
-                                       // speed squared, so faster needs longer)
-constexpr float ACCEL = 500.0f;        // motor percent per second
+// Speed, motor percent. SPEED: for a ball that isn't close, in at a lined-up
+// ball, back past a ball beside it, and carrying. OUT_SPEED: sliding clear of
+// a ball behind it. LINEUP_SPEED: the slide in behind the ball. They stay
+// under MOTOR_SPEED_LIMIT (100), the wheels' cap: a wheel at the cap has
+// nothing left for turning, so the heading correction would lose its hold.
+// Lines and walls still slow it (LINE_SPEED, SONAR_SPEED).
+constexpr float SPEED = 80.0f;           // 100 gets behind the ball no sooner (it sails past and has
+                                         // to come back) and hits it side-on more
+constexpr float OUT_SPEED = 65.0f;
+static_assert(LINEUP_SPEED <= OUT_SPEED && OUT_SPEED <= SPEED, "LINEUP_SPEED <= OUT_SPEED <= SPEED");
+constexpr float MIN_SPEED = 22.0f;       // slowest it drives: lower and the motors stop moving the robot
+constexpr float CARRY_LOOKAHEAD = 0.3f;  // carrying, it steers no further sideways than the ball being
+                                         // this far ahead for 1 to the side (about 73 deg off ahead)
+constexpr float ACCEL = 400.0f;          // motor percent per second speeding up: 0 to SPEED in
+                                         // SPEED / ACCEL seconds. This has the most say in how long
+                                         // getting behind the ball takes: that's nearly all setting
+                                         // off and changing direction, hardly any steady driving.
+                                         // Lower it (it was 200) if the wheels spin setting off
+constexpr float BRAKE = 600.0f;          // motor percent per second slowing down, turning or going back
+                                         // the other way. At ACCEL it took 0.3 s to stop from 65 and
+                                         // backed up well past the back of the ball before it came forward
 
-// Robot frame, in radii: +y = the way the robot faces, +x = its right (0 deg of
+// Robot frame: +y = the way the robot faces, +x = its right (0 deg of
 // ballData.angle), the same as Vector_Motion
 struct Vec {
   float x, y;
@@ -129,8 +211,11 @@ Vec unit(Vec a) {
   return n > 1e-6f ? a * (1.0f / n) : Vec{0.0f, 0.0f};
 }
 
-// For the PATH printout. PHASE_LINE is the straight run in to the circle.
-enum Phase { PHASE_LINE, PHASE_ARC, PHASE_PUSH, PHASE_CARRY };
+// For the PATH printout. PHASE_PUSH is with the ball within the stop angle of ahead
+// (lining up and going in), PHASE_ARC the rest of the way round it,
+// PHASE_STRAIGHT straight at a far ball (planFarBall).
+// PHASE_LINE (src/act_circle.cpp's run in to its circle) is only "no plan" here.
+enum Phase { PHASE_LINE, PHASE_ARC, PHASE_PUSH, PHASE_CARRY, PHASE_STRAIGHT };
 
 struct Move {
   Vec direction;  // unit vector
@@ -138,73 +223,70 @@ struct Move {
   Phase phase;
 };
 
-// The fastest it can go with `distance` radii left to slow down to `speed`
-float slowTo(float speed, float distance) {
-  return sqrtf(speed * speed + (CRUISE_SPEED * CRUISE_SPEED - speed * speed) * constrain(distance / RAMP, 0.0f, 1.0f));
+// A far ball (only the 38 kHz ports see it, beyond about 1.2 m): straight at
+// it, not round it. Going round only matters close in, and far
+// out the direction is too rough to plan a way round by. It keeps going
+// straight for FAR_HOLD_MS after the 40 kHz ports first see the ball again,
+// so the ball flickering in and out of their range doesn't flip it between
+// the two.
+constexpr uint32_t FAR_HOLD_MS = 150;
+
+bool planFarBall(Vec ball, uint32_t now, Move* move) {
+  static uint32_t farMs = 0;
+  if (ballData.far) farMs = now;
+  if (farMs == 0 || now - farMs > FAR_HOLD_MS) return false;
+  *move = {unit(ball), SPEED, PHASE_STRAIGHT};
+  return true;
 }
 
 float behindSide = 1.0f;  // which way round the ball: +1 or -1
+float ballClose = 0.0f;   // how close the ball is taken to be, 0 to 1 (see CLOSE_FROM_INTENSITY), for PATH
 
-// The way to drive to get behind the ball. ball: where it is from the robot.
-// 2 and 3 of planBehindBall: going round to the back of the ball. ball: as
-// shrunk there, r: its distance, around: radians left to go round
-Move planRound(Vec ball, float r, float around) {
-  const float arcSpeed = r < NEAR_RADII && around > 60.0f * DEG_TO_RAD ? NEAR_SPEED : ARC_SPEED;
-  if (r > 1.0f) {
-    // 2. Outside the circle: along the line that just touches it, or straight
-    //    for the point behind the ball if that's in view
-    const float arc = max(0.0f, around - acosf(1.0f / r));  // left to go round once on the circle
-    const Vec lineEnd = ball + Vec{behindSide * sinf(arc), -cosf(arc)};
-    const float line = norm(lineEnd);
-    // Slows in proportion to the way left to the point behind the ball, so
-    // it arrives there slowly instead of sailing past
-    float speed = constrain(LINEUP_GAIN * (line + arc), MIN_SPEED, CRUISE_SPEED);
-    if (arc > 0.0f) speed = min(speed, slowTo(arcSpeed, line));
-    return {unit(lineEnd), speed, PHASE_LINE};
-  }
-  // 3. On or inside the circle: round it towards the back of the ball,
-  //    steering back out onto the circle, slowing in proportion to the way
-  //    left (which matches the sideways speed when lining up starts)
-  const Vec round{-behindSide * cosf(around), -sinf(around)};
-  const Vec out = ball * (-1.0f / max(r, 1e-6f));
-  return {unit(round + out * (ORBIT_PULL * (1.0f - r))), min(arcSpeed, max(MIN_SPEED, LINEUP_GAIN * r * around)), PHASE_ARC};
+// 0 at `from` or less, 1 at `to` or more, in step in between
+float ramp(float value, float from, float to) {
+  return constrain((value - from) / (to - from), 0.0f, 1.0f);
 }
 
-Move planBehindBall(Vec ball) {
-  // Where the robot is round the ball, in degrees: 0 = straight behind it
-  const float g = atan2f(-ball.x, ball.y) * RAD_TO_DEG;
+// The way to drive to get behind the ball. ball: the direction it's in (unit).
+// velocity: what the wheels were last asked for (motor %), for LINEUP_DAMPING.
+// heldIntensity: the intensity, held (CLOSE_FALL)
+Move planBehindBall(Vec ball, Vec velocity, float heldIntensity) {
+  // How far the ball is from straight ahead, in degrees: + = to the left
+  const float off = atan2f(-ball.x, ball.y) * RAD_TO_DEG;
+  const float away = fabsf(off);
 
-  // The circle: 1 radius up to beside the ball (90), then growing by
-  // BEHIND_GROW each 90 deg round until it's the biggest. Shrinking the ball's
-  // position is the same as growing the circle
-  const float widest = expf((ORBIT_INTENSITY - ORBIT_WIDEST_INTENSITY) / INTENSITY_FALLOFF);  // radii
-  const float circle = min(widest, 1.0f + BEHIND_GROW * max(0.0f, (fabsf(g) - 90.0f) / 90.0f));
-  ball = ball * (1.0f / circle);
-  const float r = norm(ball);
+  // Which side the ball is taken to be on. With it nearly straight behind
+  // (within SIDE_HOLD_DEG) keep the last side, so noise can't flip it; then
+  // its direction is measured that way round (so it can be over 180)
+  if (away < 180.0f - SIDE_HOLD_DEG) behindSide = off >= 0.0f ? 1.0f : -1.0f;
+  const float around = off * behindSide >= 0.0f ? away : 360.0f - away;
 
-  // Go round on the side the robot is already on. Nearly in front of the
-  // ball keep the last side, so noise can't flip it.
-  if (fabsf(g) < 150.0f) behindSide = g >= 0.0f ? 1.0f : -1.0f;
-  const float around = (g * behindSide >= 0.0f ? fabsf(g) : 360.0f - fabsf(g)) * DEG_TO_RAD;  // left to go round
+  const float close = ramp(heldIntensity, CLOSE_FROM_INTENSITY, CLOSE_FULL_INTENSITY);
+  ballClose = max(close, BEHIND_CLOSE * ramp(away, BESIDE_DEG, 150.0f));
 
-  const Move round = planRound(ball, r, around);
-  const float cone = BEHIND_CONE_DEG * DEG_TO_RAD;
-  if (around > cone || ball.y <= 0.0f) return round;
+  // 1. Close: by the table above. towards = sideways, towards the ball's side.
+  //    stop: where forward has faded to none, further off with room in front
+  const float a = min(around, 180.0f);
+  const float stop = STOP_OPEN_DEG + (STOP_DEG - STOP_OPEN_DEG) * close;
+  float forward, towards;
+  if (a <= stop) {
+    forward = SPEED * (1.0f - ramp(a, GO_DEG, stop));
+    towards = min(LINEUP_SPEED, LINEUP_GAIN * sinf(a * DEG_TO_RAD));
+  } else {
+    const float out = ramp(a, BESIDE_DEG, 180.0f);  // 0 beside the ball, 1 with it straight behind
+    forward = -SPEED * ramp(a, BACK_DEG, BACK_FULL_DEG) * (1.0f - out);
+    towards = LINEUP_SPEED * (1.0f - ramp(a, stop, SLIDE_DEG)) - OUT_SPEED * out;
+  }
 
-  // 1. Behind it: line up and go in. Sideways speed is in proportion to how
-  //    far off the ball's line it is; forward speed builds up as it lines up.
-  //    With the ball further than NEAR_RADII, towards the cone's edge this
-  //    blends into heading for the point behind the ball (2), so the ball
-  //    drifting across the edge doesn't flip it between nearly stopping to
-  //    line up and heading on. Nearer, lining up works as it is (and going
-  //    round would pull it back out onto the circle).
-  const float speed = min(PUSH_SPEED, slowTo(MIN_SPEED, r - 1.0f));  // no lunging at it
-  const Vec v{constrain(LINEUP_GAIN * ball.x, -speed, speed), speed * (1.0f - around / cone)};
-  const Vec push = unit(v) * max(MIN_SPEED, min(norm(v), speed));
-  const float far = constrain(r - NEAR_RADII, 0.0f, 1.0f);  // 0 near, 1 a radius further out
-  const float edge = far * around / cone;  // and 0 dead behind the ball, 1 at the cone's edge
-  const Vec blend = push * (1.0f - edge) + round.direction * (round.speed * edge);
-  return {unit(blend), max(MIN_SPEED, norm(blend)), PHASE_PUSH};
+  // 2. Not close: for the ball, turned a little further from ahead
+  const float lead = (around + min(LEAD * around, LEAD_MAX_DEG)) * DEG_TO_RAD;
+  forward = SPEED * cosf(lead) * (1.0f - ballClose) + forward * ballClose;
+  towards = SPEED * sinf(lead) * (1.0f - ballClose) + towards * ballClose;
+
+  // The ball's side is the left (-x) with behindSide +1
+  Vec wanted{-behindSide * towards, forward};
+  if (a <= stop) wanted.x -= LINEUP_DAMPING * velocity.x;
+  return {unit(wanted), max(MIN_SPEED, norm(wanted)), a <= stop ? PHASE_PUSH : PHASE_ARC};
 }
 
 // ===== Lines =====
@@ -215,101 +297,230 @@ Move planBehindBall(Vec ball) {
 //    sensors to reach a line are the ones nearest it), refined only by
 //    readings close to that (within LINE_TURN_DEG): a narrow line is often
 //    seen by one sensor on one side only, and that one can be far round.
-//  - How far the line is from the robot's middle comes from where the sensors
-//    that see it are, along that way: each of them is on the line, so its
-//    position along it is the line's distance. That works with one sensor or
-//    several, and goes negative by itself once the line is behind the middle
-//    (the robot's middle has gone over it).
-// The planner's motion towards the line is capped at
+//  - How far the line is from the robot's middle comes from where its sensors
+//    are, along that way: each of them is on the line, so its position along
+//    it is the line's distance. That works with one sensor or several, and
+//    goes negative by itself once the robot's middle has gone over the line.
+// Up to two lines at once, for a corner. A line at distance d lights the
+// sensors about acos(d) either side of its way, so sensors further round than
+// that (by LINE_CORNER_SLACK_DEG) belong to a second line: the one it meets
+// while still holding at the first. Field lines meet at right angles, so that
+// one's way is the first's turned by the nearest multiple of 90 deg. After
+// that each sensor counts for the line whose expected sensors it's nearest,
+// so one line's sensors never skew the other's distance.
+// The planner's motion towards each line is capped at
 // LINE_GAIN x (distance - LINE_KEEP): slower the nearer it gets to LINE_KEEP,
-// backing off if nearer than that. Motion along the line and away from it is
-// left alone, so it keeps going for the ball along the line, but everything
-// slows to LINE_SPEED while a line is near. The line is remembered fixed to
-// the field (gyro), so turning doesn't lose it, and while the robot is still
-// pushing towards it: a line can slip between two sensors while it's right
-// there, and forgetting it then would let the robot charge straight over it.
+// backing off if nearer than that. In a corner both caps hold, so all that's
+// left is out of the corner, or along a line away from it. Motion along a
+// line is left alone, so it keeps going for the ball along it, but everything
+// but backing off slows to LINE_SPEED while a line is near. Each line is
+// remembered fixed to the field (gyro), so turning doesn't lose it, and while
+// the robot is still pushing towards it: a line can slip between two sensors
+// while it's right there, and forgetting it then would let the robot charge
+// straight over it.
 constexpr float LINE_KEEP = 0.85f;        // holds its middle this far inside the line (ring radii):
                                           // just inside the sensor ring. 1 or more and it keeps losing
                                           // sight of the line; lower lets it further onto the line
 constexpr float LINE_GAIN = 60.0f;        // motor % per ring radius
 constexpr float LINE_TURN_DEG = 30.0f;    // readings this close to the line's way refine it
+constexpr float LINE_SAME_DEG = 30.0f;    // a line first seen this close to a held one is that one again
+constexpr float LINE_CORNER_SLACK_DEG = 25.0f;  // sensors this far past where a held line lights them
+                                                // are a second line (a corner)
 constexpr uint32_t LINE_MEMORY_MS = 300;  // keeps the limit this long after losing sight of the line
 constexpr uint32_t LINE_BACK_MS = 800;    // ... or this long if its middle was over the line
 constexpr uint32_t LINE_PRESS_MS = 1500;  // ... or up to this long while still pushing towards it
-constexpr float LINE_SPEED = 30.0f;       // top speed along a line while one is near (motor %)
+constexpr float LINE_SPEED = 30.0f;       // top speed near a line, but for backing off (motor %)
 constexpr float LINE_BACK_SPEED = 50.0f;  // fastest it backs off a line (motor %)
+constexpr int MAX_LINES = 2;              // a corner
 
-// Caps velocity (motor %, robot frame) towards a line. True while a line is
-// known, or the flag is up and the link hasn't said where yet (velocity 0)
+struct HeldLine {
+  bool active = false;
+  float field = 90.0f;    // which way the line is, round the field
+  float distance = 1.0f;  // from the robot's middle (ring radii); negative = its middle is over it
+  uint32_t seenMs = 0;
+};
+HeldLine heldLines[MAX_LINES];
+
+// How far round from a line's way its sensors are, at its distance (deg)
+float lineSpread(const HeldLine& line) {
+  return acosf(constrain(line.distance, -1.0f, 1.0f)) * RAD_TO_DEG;
+}
+
+// Caps velocity (motor %, robot frame) towards each held line. True while a
+// line is known, or the flag is up and the link hasn't said where yet
+// (velocity 0)
 bool limitByLine(uint32_t now, Vec* velocity) {
-  static bool active = false;
-  static uint32_t linesSeen = 0, seenMs = 0;
-  static float lineField = 90.0f;  // which way the line is, round the field
-  static float distance = 1.0f;    // from the robot's middle (ring radii); negative = its middle is over it
-
+  static uint32_t linesSeen = 0;
   // A direction R round the robot is R - heading round the field (the gyro's
   // heading goes down as the robot turns counter-clockwise)
   const float heading = gyroData.heading;
   const bool flag = line_stop();
-  if (lineData.lines != linesSeen) {  // first seen, after all sensors were clear
+  auto wayOf = [&](const HeldLine& line) { return line.field + heading; };  // round the robot, now
+
+  // A line first seen, after all sensors were clear: the held one again if
+  // it's close to that, otherwise a new one in a free slot
+  if (lineData.lines != linesSeen) {
     linesSeen = lineData.lines;
-    if (!active) {
-      active = true;
-      lineField = lineData.firstAngle - heading;
-      distance = lineData.distance;
+    const float field = lineData.firstAngle - heading;
+    bool known = false;
+    for (const HeldLine& line : heldLines) {
+      known = known || (line.active && fabsf(remainderf(line.field - field, 360.0f)) < LINE_SAME_DEG);
+    }
+    for (HeldLine& line : heldLines) {
+      if (known || line.active) continue;
+      line = {true, field, lineData.distance, now};
+      break;
     }
   }
-  if (active && lineData.seen) {
-    seenMs = now;
-    const float lineDeg = lineField + heading;
-    float along = 0.0f, x = 0.0f, y = 0.0f;
-    int count = 0;
+
+  // Each sensor that sees a line counts for the held line whose expected
+  // sensors (lineSpread either side of its way) it's nearest
+  int held = 0, only = -1;
+  for (int j = 0; j < MAX_LINES; j++) {
+    if (heldLines[j].active) held++, only = j;
+  }
+  float along[MAX_LINES] = {}, x[MAX_LINES] = {}, y[MAX_LINES] = {};
+  int count[MAX_LINES] = {};
+  float newX = 0.0f, newY = 0.0f;  // sensors past what the only held line explains: a second line
+  float newAngle[ball_link::LINE_CHANNELS];
+  int newCount = 0;
+  if (lineData.seen) {
     for (int i = 0; i < ball_link::LINE_CHANNELS; i++) {
       if (!((lineData.channels >> i) & 1)) continue;
       const float a = i * 360.0f / ball_link::LINE_CHANNELS;
-      along += cosf((a - lineDeg) * DEG_TO_RAD);
-      x += cosf(a * DEG_TO_RAD);
-      y += sinf(a * DEG_TO_RAD);
-      count++;
+      int best = -1;
+      float bestMiss = 1e9f;
+      for (int j = 0; j < MAX_LINES; j++) {
+        if (!heldLines[j].active) continue;
+        const float miss = fabsf(fabsf(remainderf(a - wayOf(heldLines[j]), 360.0f)) - lineSpread(heldLines[j]));
+        if (miss < bestMiss) best = j, bestMiss = miss;
+      }
+      if (best < 0) continue;
+      const float round = fabsf(remainderf(a - wayOf(heldLines[best]), 360.0f));
+      if (held == 1 && round > lineSpread(heldLines[best]) + LINE_CORNER_SLACK_DEG) {
+        newX += cosf(a * DEG_TO_RAD);
+        newY += sinf(a * DEG_TO_RAD);
+        newAngle[newCount++] = a;
+        continue;
+      }
+      along[best] += cosf((a - wayOf(heldLines[best])) * DEG_TO_RAD);
+      x[best] += cosf(a * DEG_TO_RAD);
+      y[best] += sinf(a * DEG_TO_RAD);
+      count[best]++;
     }
-    distance = along / count;
-    // Two or more sensors pointing close to the line's way: refine it, which
-    // also follows the line round, e.g. into a corner
-    const float turn = remainderf(atan2f(y, x) * RAD_TO_DEG - lineDeg, 360.0f);
-    if (count >= 2 && hypotf(x, y) >= 0.25f * count && fabsf(turn) < LINE_TURN_DEG) lineField += 0.3f * turn;
-  } else if (active && distance >= 0.0f) {
-    distance = max(distance, 1.0f);  // out of sight: at least out at the sensor ring, as far as it knows
   }
-  if (active && flag) seenMs = now;
-  const float lineDeg = lineField + heading;  // round the robot, now
-  const Vec toLine{cosf(lineDeg * DEG_TO_RAD), sinf(lineDeg * DEG_TO_RAD)};
-  const float toward = velocity->x * toLine.x + velocity->y * toLine.y;
-  // Forget it once out of sight for a while, but not while still pushing
-  // towards it (it's still right there, between two sensors), up to a limit
-  const uint32_t unseen = now - seenMs;
-  const bool pressing = toward > 0.0f && unseen < LINE_PRESS_MS;
-  if (active && !pressing && unseen > (distance < 0.0f ? LINE_BACK_MS : LINE_MEMORY_MS)) active = false;
-  line_stop_arm(!active);  // no more emergency stops while it holds at a line
-  lineHolding = active;
+  // A second line: the held one's way turned by the nearest multiple of 90 deg
+  // towards its sensors
+  if (newCount > 0) {
+    const float turn = remainderf(atan2f(newY, newX) * RAD_TO_DEG - wayOf(heldLines[only]), 360.0f);
+    float quarter = 90.0f * roundf(turn / 90.0f);
+    if (quarter == 0.0f) quarter = turn > 0.0f ? 90.0f : -90.0f;
+    for (HeldLine& line : heldLines) {
+      if (line.active) continue;
+      line = {true, heldLines[only].field + quarter, 0.0f, now};
+      for (int k = 0; k < newCount; k++) line.distance += cosf((newAngle[k] - wayOf(line)) * DEG_TO_RAD) / newCount;
+      break;
+    }
+  }
 
-  if (!active) {
+  // Each held line: its distance and way from its own sensors, or out of
+  // sight. The flag (faster than the link) keeps them all if the link hasn't
+  // given any of them a sensor yet.
+  bool anySensor = false;
+  for (int j = 0; j < MAX_LINES; j++) anySensor = anySensor || count[j] > 0;
+  linesHeld = 0;
+  Vec toLine[MAX_LINES];
+  for (int j = 0; j < MAX_LINES; j++) {
+    HeldLine& line = heldLines[j];
+    if (!line.active) continue;
+    if (count[j] > 0) {
+      line.seenMs = now;
+      line.distance = along[j] / count[j];
+      // Two or more sensors pointing close to the line's way: refine it, which
+      // also follows the line round
+      const float turn = remainderf(atan2f(y[j], x[j]) * RAD_TO_DEG - wayOf(line), 360.0f);
+      if (count[j] >= 2 && hypotf(x[j], y[j]) >= 0.25f * count[j] && fabsf(turn) < LINE_TURN_DEG) {
+        line.field += 0.3f * turn;
+      }
+    } else if (line.distance >= 0.0f) {
+      line.distance = max(line.distance, 1.0f);  // out of sight: at least out at the sensor ring, as far as it knows
+    }
+    if (flag && !anySensor) line.seenMs = now;
+    const float way = wayOf(line) * DEG_TO_RAD;
+    toLine[j] = {cosf(way), sinf(way)};
+    // Forget it once out of sight for a while, but not while still pushing
+    // towards it (it's still right there, between two sensors), up to a limit
+    const uint32_t unseen = now - line.seenMs;
+    const bool pressing = velocity->x * toLine[j].x + velocity->y * toLine[j].y > 0.0f && unseen < LINE_PRESS_MS;
+    if (!pressing && unseen > (line.distance < 0.0f ? LINE_BACK_MS : LINE_MEMORY_MS)) line.active = false;
+    else linesHeld++;
+  }
+  line_stop_arm(linesHeld == 0);  // no more emergency stops while it holds at a line
+  lineHolding = linesHeld > 0;
+
+  if (!lineHolding) {
     if (!flag) return false;
     *velocity = {0.0f, 0.0f};  // flag up, but where isn't known yet: stay stopped
     return true;
   }
-  // Backing off no faster than LINE_BACK_SPEED: any faster and the wheels are
-  // at their limit with nothing left for holding the heading, so it spins
-  const float most = max(-LINE_BACK_SPEED, LINE_GAIN * (distance - LINE_KEEP));
-  if (toward > most) *velocity = *velocity + toLine * (most - toward);
-  // Near a line everything else slows down too: motion along it (and the
-  // little still allowed towards it) is held to LINE_SPEED, so it doesn't run
-  // into a second line, e.g. in a corner, before it can react.
-  const float towardNow = velocity->x * toLine.x + velocity->y * toLine.y;
-  Vec along = *velocity - toLine * towardNow;
-  if (norm(along) > LINE_SPEED) along = unit(along) * LINE_SPEED;
-  *velocity = along + toLine * min(towardNow, LINE_SPEED);
-  if (norm(*velocity) > CRUISE_SPEED) *velocity = unit(*velocity) * CRUISE_SPEED;
+  // Towards each line no more than its cap, backing off no faster than
+  // LINE_BACK_SPEED: any faster and the wheels are at their limit with nothing
+  // left for holding the heading, so it spins. Twice round, in case capping one
+  // line nudged the motion towards the other.
+  for (int pass = 0; pass < 2; pass++) {
+    for (int j = 0; j < MAX_LINES; j++) {
+      if (!heldLines[j].active) continue;
+      const float most = max(-LINE_BACK_SPEED, LINE_GAIN * (heldLines[j].distance - LINE_KEEP));
+      const float toward = velocity->x * toLine[j].x + velocity->y * toLine[j].y;
+      if (toward > most) *velocity = *velocity + toLine[j] * (most - toward);
+    }
+  }
+  // Near a line everything but backing off is held to LINE_SPEED, so it
+  // doesn't run into a second line, e.g. in a corner, before it can react
+  Vec back{0.0f, 0.0f};
+  for (int j = 0; j < MAX_LINES; j++) {
+    if (!heldLines[j].active) continue;
+    back = back + toLine[j] * min(0.0f, velocity->x * toLine[j].x + velocity->y * toLine[j].y);
+  }
+  Vec rest = *velocity - back;
+  if (norm(rest) > LINE_SPEED) rest = unit(rest) * LINE_SPEED;
+  *velocity = back + rest;
+  if (norm(*velocity) > SPEED) *velocity = unit(*velocity) * SPEED;
   return true;
+}
+
+// ===== Walls (ultrasonic) =====
+// Each ultrasonic eases the motion towards its own side down as whatever is
+// that way gets close, wall or robot alike: full speed from SONAR_SLOW_CM out,
+// down to a ceiling of SONAR_SPEED at SONAR_CLOSE_CM and nearer. And with
+// anything nearer than SONAR_CLOSE_CM, all motion is held to
+// SONAR_CLOSE_SPEED, as near a line. Ceilings only: it never makes the robot
+// go faster, never stops it and never backs it off (the line limit does
+// that). Generous on where it starts, gentle on how much, so it comes up to a
+// line slow enough for the line limit, and a robot nearby only costs a little
+// speed towards it. Without sonar messages lately it does nothing.
+// The distances count from the line: a wall reads SONAR_LINE_CM with the robot
+// right at the line, so another field only needs that changed.
+constexpr float SONAR_LINE_CM = 10.0f;                    // what a wall reads with the robot at its line
+constexpr float SONAR_SLOW_CM = SONAR_LINE_CM + 50.0f;   // starts easing off 50 cm before the line
+constexpr float SONAR_CLOSE_CM = SONAR_LINE_CM + 10.0f;  // the last 10 cm before the line: close
+constexpr float SONAR_SPEED = 20.0f;       // the lowest ceiling towards a close side (motor %)
+constexpr float SONAR_CLOSE_SPEED = 30.0f; // ceiling on all motion while anything is close (motor %)
+
+void limitBySonar(Vec* velocity) {
+  if (!sonarData.linked) return;
+  static const Vec side[4] = {{0.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, -1.0f}, {-1.0f, 0.0f}};  // front, right, back, left
+  bool close = false;
+  for (int i = 0; i < 4; i++) {
+    if (sonarData.cm[i] == ball_link::SONAR_NONE) continue;
+    const float cm = sonarData.cm[i];
+    close = close || cm < SONAR_CLOSE_CM;
+    const float far = constrain((cm - SONAR_CLOSE_CM) / (SONAR_SLOW_CM - SONAR_CLOSE_CM), 0.0f, 1.0f);
+    const float most = SONAR_SPEED + (max(SPEED, SONAR_SPEED) - SONAR_SPEED) * far;
+    const float toward = velocity->x * side[i].x + velocity->y * side[i].y;
+    if (toward > most) *velocity = *velocity - side[i] * (toward - most);
+  }
+  if (close && norm(*velocity) > SONAR_CLOSE_SPEED) *velocity = unit(*velocity) * SONAR_CLOSE_SPEED;
 }
 
 // When a line is in the way of lining up behind the ball (it's holding at a
@@ -317,13 +528,15 @@ bool limitByLine(uint32_t now, Vec* velocity) {
 // the ball would mean going over the line: it would keep trying to go round,
 // get pushed back by the line, and start again. Instead it goes in from where
 // it is: forward, sliding towards the ball's line as far as the line lets it.
-// False if no line is in the way.
+// Only with the ball within ALONG_LINE_DEG of straight ahead; a ball beside it
+// is gone round as usual. False if no line is in the way.
+constexpr float ALONG_LINE_DEG = 45.0f;
+
 bool planAlongLine(Vec ball, Move* move) {
-  if (!lineHolding || ball.y <= 0.0f) return false;
+  if (!lineHolding || ball.y <= cosf(ALONG_LINE_DEG * DEG_TO_RAD)) return false;
   const float lineX = cosf(lineData.angle * DEG_TO_RAD);  // + = the line is on the right
   if (ball.x * lineX <= 0.0f) return false;              // the ball isn't on the line's side
-  const float speed = min(PUSH_SPEED, slowTo(MIN_SPEED, norm(ball) - 1.0f));
-  *move = {unit({LINEUP_GAIN * ball.x, speed}), speed, PHASE_PUSH};
+  *move = {unit({LINEUP_GAIN * ball.x, SPEED}), SPEED, PHASE_PUSH};
   return true;
 }
 
@@ -335,9 +548,9 @@ bool planAlongLine(Vec ball, Move* move) {
 struct Sample {
   uint32_t ms;
   int16_t angle, intensity, heading;  // tenths
-  uint16_t radii;                     // hundredths
+  uint16_t close;                     // hundredths: ballClose
   int8_t vx, vy;                      // motor percent
-  uint8_t flags;                      // bit 0 seen, 1 have, 2 side is +1, 3 line, 4-6 phase
+  uint8_t flags;                      // bit 0 seen, 1 have, 2 side is +1, 3 line, 4-6 phase, 7 corner
 };
 constexpr int SAMPLES = 9000;  // 3 minutes at SAMPLE_MS
 constexpr uint32_t SAMPLE_MS = 20;
@@ -345,13 +558,13 @@ DMAMEM Sample samples[SAMPLES];  // in the Teensy's second RAM bank
 int sampleCount = 0, sampleNext = 0;
 
 void printSample(const Sample& s) {
-  Serial.printf("PATH: t=%.2f seen=%d have=%d line=%d angle=%.1f intensity=%.1f radii=%.2f phase=%d side=%+d v=%d,%d hdg=%.1f\n",
-                s.ms / 1000.0f, s.flags & 1, (s.flags >> 1) & 1, (s.flags >> 3) & 1, s.angle / 10.0f, s.intensity / 10.0f,
-                s.radii / 100.0f, (s.flags >> 4) & 7, (s.flags & 4) ? 1 : -1, s.vx, s.vy, s.heading / 10.0f);
+  Serial.printf("PATH: t=%.2f seen=%d have=%d line=%d corner=%d angle=%.1f intensity=%.1f close=%.2f phase=%d side=%+d v=%d,%d hdg=%.1f\n",
+                s.ms / 1000.0f, s.flags & 1, (s.flags >> 1) & 1, (s.flags >> 3) & 1, s.flags >> 7, s.angle / 10.0f, s.intensity / 10.0f,
+                s.close / 100.0f, (s.flags >> 4) & 7, (s.flags & 4) ? 1 : -1, s.vx, s.vy, s.heading / 10.0f);
 }
 
 // Called every loop: records every SAMPLE_MS, and prints live every 3rd sample
-void logPath(uint32_t now, bool have, bool line, float radii, Phase phase, Vec velocity) {
+void logPath(uint32_t now, bool have, bool line, Phase phase, Vec velocity) {
   static uint32_t lastSample = 0;
   static int sinceLive = 0;
   if (now - lastSample < SAMPLE_MS) return;
@@ -361,10 +574,10 @@ void logPath(uint32_t now, bool have, bool line, float radii, Phase phase, Vec v
   s.angle = lroundf(ballData.angle * 10.0f);
   s.intensity = lroundf(constrain(ballData.intensity, -3000.0f, 3000.0f) * 10.0f);
   s.heading = lroundf(gyroData.heading * 10.0f);
-  s.radii = lroundf(min(radii, 600.0f) * 100.0f);
+  s.close = lroundf(ballClose * 100.0f);
   s.vx = lroundf(velocity.x);
   s.vy = lroundf(velocity.y);
-  s.flags = (ballData.seen ? 1 : 0) | (have ? 2 : 0) | (behindSide > 0.0f ? 4 : 0) | (line ? 8 : 0) | (phase << 4);
+  s.flags = (ballData.seen ? 1 : 0) | (have ? 2 : 0) | (behindSide > 0.0f ? 4 : 0) | (line ? 8 : 0) | (phase << 4) | (linesHeld > 1 ? 128 : 0);
   samples[sampleNext] = s;
   sampleNext = (sampleNext + 1) % SAMPLES;
   if (sampleCount < SAMPLES) sampleCount++;
@@ -498,44 +711,56 @@ float goalFacingHeading() {
 
 void goBehindBall() {
   static Vec velocity{0.0f, 0.0f};  // motor percent, last asked of the wheels
-  static uint32_t lastMs = 0;
+  static uint32_t lastUs = 0;
   const uint32_t now = millis();
-  const float dt = min((now - lastMs) / 1000.0f, 0.05f);
-  lastMs = now;
+  // In micros: the loop is much faster than a millisecond with the OLED off,
+  // so millis would give most loops no time at all and some a whole ms
+  const uint32_t nowUs = micros();
+  const float dt = min((nowUs - lastUs) * 1e-6f, 0.05f);
+  lastUs = nowUs;
 
-  // POSSESSION OFF: reads "have ball" all the time on the new board. To undo,
-  // uncomment the line below and delete the "= false" one.
-  // POSSESSION OFF: const bool have = digitalRead(BALL_POSESSION) == LOW;
-  const bool have = false;
-  const float radii = expf((ORBIT_INTENSITY - ballData.intensity) / INTENSITY_FALLOFF);
+  const bool have = digitalRead(BALL_POSESSION) == LOW;  // the possession sensor: LOW = the ball is in
+  const float a = ballData.angle * DEG_TO_RAD;
+  const Vec ball{cosf(a), sinf(a)};  // the direction the IR says it's in
+  // The intensity, held: up at once, down at CLOSE_FALL (see "How close")
+  static float heldIntensity = 0.0f;
+  heldIntensity = max(ballData.seen ? ballData.intensity : 0.0f, heldIntensity - CLOSE_FALL * dt);
   Move move{{0.0f, 0.0f}, 0.0f, PHASE_LINE};
-  if (ballData.seen) {
-    const float a = ballData.angle * DEG_TO_RAD;
-    const Vec ball = Vec{cosf(a), sinf(a)} * radii;
-    if (have) {
-      // Carry it: forward, sliding sideways to keep it centred
-      move = {unit({ball.x, max(CARRY_LOOKAHEAD, ball.y)}), CARRY_SPEED, PHASE_CARRY};
-    } else if (!planAlongLine(ball, &move)) {
-      move = planBehindBall(ball);
-    }
+  if (have) {
+    // The possession sensor overrules everything else, the IR included: carry
+    // it forward, sliding sideways to keep it centred if the IR sees it too.
+    // Lines and walls still limit it (limitByLine, limitBySonar below).
+    const Vec aim = ballData.seen ? Vec{ball.x, max(CARRY_LOOKAHEAD, ball.y)} : Vec{0.0f, 1.0f};
+    move = {unit(aim), SPEED, PHASE_CARRY};
+  } else if (ballData.seen && !planFarBall(ball, now, &move) && !planAlongLine(ball, &move)) {
+    move = planBehindBall(ball, velocity, heldIntensity);
   }
 
   // What the plan wants, before the acceleration limit and any line (OLED)
   planVx = move.direction.x * move.speed;
   planVy = move.direction.y * move.speed;
 
-  // Limit acceleration
+  // Under MIN_SPEED the robot doesn't move, so setting off, or coming back the
+  // other way, it starts from MIN_SPEED: ramping up to it was time stood still
+  if (norm(velocity) < MIN_SPEED && move.speed >= MIN_SPEED) velocity = move.direction * MIN_SPEED;
+
+  // Limit acceleration: BRAKE when the change is against the way it's going
+  // (slowing, turning or reversing), ACCEL when it only adds speed
   Vec change = move.direction * move.speed - velocity;
-  if (norm(change) > ACCEL * dt) change = unit(change) * (ACCEL * dt);
+  const float rate = change.x * velocity.x + change.y * velocity.y < 0.0f ? BRAKE : ACCEL;
+  if (norm(change) > rate * dt) change = unit(change) * (rate * dt);
   velocity = velocity + change;
 
   // A line limits how far it can go towards it (straight away, no ramp)
   const bool onLine = limitByLine(now, &velocity);
+  limitBySonar(&velocity);
 
-  logPath(now, have, onLine, radii, move.phase, velocity);
+  logPath(now, have, onLine, move.phase, velocity);
 
-  if (norm(velocity) < 1.0f && (onLine || !ballData.seen)) {
-    velocity = {0.0f, 0.0f};
+  // Too little to move the robot: stopped. velocity keeps building meanwhile:
+  // set back to 0 here, a fast loop (OLED off) never got past 1 at a line, as
+  // one loop's acceleration is far less than that, and it froze there.
+  if (norm(velocity) < 1.0f && (onLine || (!ballData.seen && !have))) {
     MotorStop();
     return;
   }
@@ -650,7 +875,161 @@ void goalHeadingText(char* out, size_t size) {
   }
 }
 
-void drawStartScreen(bool crashed, const char* camera, const char* goal) {
+// ===== Onboard ball calibration =====
+// Button 3 on the start screen. The same spins as tools/calibrate.py, without
+// the laptop: for each, put the ball straight in front, press button 1 and
+// turn the robot once in place by hand, about 10 s. The gyro says when it's
+// gone round. The sense board evens the intensity out across directions from
+// them and, saved, keeps that table and uses it from then on. The motors stay
+// stopped, so the battery can be on. The port angles stay as
+// tools/calibrate.py fitted them.
+constexpr float CAL_TURN_DEG = 370.0f;    // a little over one turn, so every direction is covered
+constexpr uint32_t CAL_MAX_MS = 40000;    // gives up on a turn after this
+constexpr uint32_t CAL_TIMED_MS = 12000;  // without the gyro: one steady turn in about 10 s
+constexpr uint8_t CAL_NO_ANSWER = 0xFF;   // the sense board didn't answer (not flashed with this?)
+
+enum CalButton { CAL_NONE, CAL_BUTTON_1, CAL_BUTTON_3 };
+
+// Keeps the gyro and the sense board's messages coming while it waits
+void calUpdate() {
+  update_gyro_sensor();
+  update_ball_data();
+}
+
+// Button 1 or 3 just pressed, once both had been up for 50 ms (debounce)
+CalButton calPressed() {
+  static uint32_t upSince = 0;
+  static bool armed = false;
+  const bool b1 = digitalRead(START_BUTTON) == LOW, b3 = digitalRead(SW3) == LOW;
+  if (!b1 && !b3) {
+    if (upSince == 0) upSince = millis();
+    armed = armed || millis() - upSince >= 50;
+    return CAL_NONE;
+  }
+  upSince = 0;
+  if (!armed) return CAL_NONE;
+  armed = false;
+  return b1 ? CAL_BUTTON_1 : CAL_BUTTON_3;
+}
+
+CalButton calWaitButton() {
+  for (;;) {
+    calUpdate();
+    const CalButton button = calPressed();
+    if (button != CAL_NONE) return button;
+  }
+}
+
+// Up to five lines of small text
+void calScreen(const char* a, const char* b = "", const char* c = "", const char* d = "", const char* e = "") {
+  const char* lines[] = {a, b, c, d, e};
+  display.clearDisplay();
+  display.setTextSize(1);
+  for (int i = 0; i < 5; i++) {
+    display.setCursor(0, i * 13);
+    display.print(lines[i]);
+  }
+  display.display();
+}
+
+// Sends a command and waits for the sense board's answer to it
+uint8_t calCommand(uint8_t command, uint8_t spin) {
+  const uint32_t before = calData.updates, start = millis();
+  send_cal(command, spin);
+  while (millis() - start < 1000) {
+    calUpdate();
+    if (calData.updates == before) continue;
+    const bool recording = calData.state == ball_link::CAL_RECORDING;
+    if (command == ball_link::CAL_START ? recording : !recording) return calData.state;
+  }
+  return CAL_NO_ANSWER;
+}
+
+// One spin: the robot turned once by hand while the sense board records.
+// Returns the sense board's verdict (CAL_SPIN_OK ...) or CAL_NO_ANSWER
+uint8_t calRecordSpin(uint8_t spin, const char* title) {
+  if (calCommand(ball_link::CAL_START, spin) != ball_link::CAL_RECORDING) return CAL_NO_ANSWER;
+  const bool gyro = gyro_fresh();
+  float turned = 0.0f, last = gyroData.heading;
+  const uint32_t start = millis();
+  uint32_t lastDraw = 0;
+  for (;;) {
+    calUpdate();
+    const uint32_t ms = millis() - start;
+    if (gyro) {
+      turned += remainderf(gyroData.heading - last, 360.0f);
+      last = gyroData.heading;
+    }
+    if (gyro ? fabsf(turned) >= CAL_TURN_DEG || ms >= CAL_MAX_MS : ms >= CAL_TIMED_MS) break;
+    if (calPressed() == CAL_BUTTON_3) break;  // stop early
+    if (millis() - lastDraw >= 200) {
+      lastDraw = millis();
+      char progress[24], readings[24];
+      if (gyro) snprintf(progress, sizeof(progress), "turned %.0f of %.0f", fabsf(turned), CAL_TURN_DEG);
+      else snprintf(progress, sizeof(progress), "no gyro: %lu s left", (CAL_TIMED_MS - ms) / 1000 + 1);
+      snprintf(readings, sizeof(readings), "readings %u", calData.readings);
+      calScreen(title, "Turn it once by hand", progress, readings, ballData.seen ? "3: stop" : "ball: not seen");
+    }
+  }
+  return calCommand(ball_link::CAL_STOP, spin);
+}
+
+void calibrateBall() {
+  struct Spin {
+    uint8_t spin;
+    const char* name;
+    const char* where;
+  };
+  const Spin spins[] = {{ball_link::SPIN_NEAR, "near", "a hand (~20 cm) away"},
+                        {ball_link::SPIN_MIDDLE, "middle", "about 60 cm away"},
+                        {ball_link::SPIN_FAR, "far", "about 1.2 m away"}};
+  int good = 0;
+  if (calCommand(ball_link::CAL_CANCEL, 0) == CAL_NO_ANSWER) {
+    calScreen("Ball calibration", "No answer from the", "sense board. Flash it", "with this version?");
+    delay(3000);
+  } else {
+    for (int i = 0; i < 3; i++) {
+      char title[24];
+      snprintf(title, sizeof(title), "Ball cal %d/3: %s", i + 1, spins[i].name);
+      for (;;) {
+        calScreen(title, "Ball straight ahead,", spins[i].where, "", "1: record  3: skip");
+        if (calWaitButton() == CAL_BUTTON_3) break;
+        const uint8_t result = calRecordSpin(spins[i].spin, title);
+        if (result == ball_link::CAL_SPIN_OK) {
+          char read[24];
+          snprintf(read, sizeof(read), "ok, read %.1f", calData.raw);
+          calScreen(title, read);
+          delay(1500);
+          good++;
+          break;
+        }
+        if (result == ball_link::CAL_SPIN_MISSED) calScreen(title, "Missed directions:", "turn steadily, once", "", "1: redo  3: skip");
+        else if (result == ball_link::CAL_SPIN_BLIND) calScreen(title, "Barely saw the ball:", "shake it to wake it", "", "1: redo  3: skip");
+        else calScreen(title, "No answer from the", "sense board", "", "1: redo  3: skip");
+        if (calWaitButton() == CAL_BUTTON_3) break;
+      }
+    }
+    if (good == 0) {
+      calScreen("Ball calibration", "Nothing recorded,", "nothing changed");
+      delay(2000);
+    } else {
+      calScreen("Ball calibration", "Save it?", "", "1: save, use it", "3: throw it away");
+      if (calWaitButton() == CAL_BUTTON_1) {
+        const bool saved = calCommand(ball_link::CAL_SAVE, 0) == ball_link::CAL_SAVED;
+        calScreen("Ball calibration", saved ? "Saved, in use now" : "Not saved: no answer");
+      } else {
+        calCommand(ball_link::CAL_CANCEL, 0);
+        calScreen("Ball calibration", "Thrown away,", "nothing changed");
+      }
+      delay(2000);
+    }
+  }
+  // Both buttons up before going back, so button 1 doesn't start a run
+  while (digitalRead(START_BUTTON) == LOW || digitalRead(SW3) == LOW) calUpdate();
+  delay(50);
+}
+
+void drawStartScreen(bool crashed, const char* camera, const char* goal, const char* sonar) {
   display.clearDisplay();
   display.setTextSize(1);
   display.setCursor(0, 0);
@@ -663,6 +1042,12 @@ void drawStartScreen(bool crashed, const char* camera, const char* goal) {
   display.setCursor(0, crashed ? 30 : 20);
   display.println("Press BTN");
   display.setTextSize(1);
+  if (!crashed) {
+    display.setCursor(0, 37);
+    display.print("3: calibrate ball");
+  }
+  display.setCursor(0, 46);
+  display.print(sonar);
   display.setCursor(0, 56);
   display.print(camera);
   display.display();
@@ -680,24 +1065,34 @@ void setup() {
 
   // Motors stay stopped until button 1 is pressed
   MotorStop();
-  char shownCamera[24], shownGoal[48];
+  char shownCamera[24], shownGoal[48], shownSonar[24];
   cameraStatusText(shownCamera, sizeof(shownCamera));
   goalHeadingText(shownGoal, sizeof(shownGoal));
-  drawStartScreen(crashed, shownCamera, shownGoal);
+  sonarText(shownSonar, sizeof(shownSonar));
+  drawStartScreen(crashed, shownCamera, shownGoal, shownSonar);
   uint32_t lastWait = 0, lastDraw = millis();
   bool portOpen = false;
   while (digitalRead(START_BUTTON) == HIGH) {
+    if (digitalRead(SW3) == LOW) {
+      calibrateBall();
+      drawStartScreen(crashed, shownCamera, shownGoal, shownSonar);
+      lastDraw = millis();
+    }
     update_gyro_sensor();
+    update_ball_data();  // for the sonar line: check the ultrasonics before starting
     update_camera();
     print_camera_timing();  // CAMTIME: once a second
-    char camera[24], goal[48];
+    char camera[24], goal[48], sonar[24];
     cameraStatusText(camera, sizeof(camera));
     goalHeadingText(goal, sizeof(goal));
+    sonarText(sonar, sizeof(sonar));
     // Redraw on a change, at most 5 times a second: a redraw takes ~25 ms
-    if ((strcmp(camera, shownCamera) != 0 || strcmp(goal, shownGoal) != 0) && millis() - lastDraw >= 200) {
+    if ((strcmp(camera, shownCamera) || strcmp(goal, shownGoal) || strcmp(sonar, shownSonar)) &&
+        millis() - lastDraw >= 200) {
       strcpy(shownCamera, camera);
       strcpy(shownGoal, goal);
-      drawStartScreen(crashed, shownCamera, shownGoal);
+      strcpy(shownSonar, sonar);
+      drawStartScreen(crashed, shownCamera, shownGoal, shownSonar);
       lastDraw = millis();
     }
     if (crashed && Serial && !portOpen) {  // a laptop just opened the port

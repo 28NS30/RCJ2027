@@ -17,7 +17,7 @@
 //   last byte    CRC-8     of bytes 2 up to the end of the payload
 //
 // Ball payload, sense -> act, 6 bytes:
-//   flags       uint8   bit 0 = ball seen
+//   flags       uint8   bit 0 = ball seen, bit 1 = far: no 40 kHz port sees it, only 38 kHz
 //   direction   uint16  hundredths of a degree, counter-clockwise from the front
 //   intensity   uint16  hundredths, higher = closer
 //   confidence  uint8   0-255 for 0-1
@@ -28,6 +28,22 @@
 //
 // Line payload, sense -> act, 2 bytes:
 //   channels    uint16  bit i = line sensor channel i sees a line
+//
+// Sonar payload, sense -> act, after each pair of ultrasonic readings, 8 bytes:
+//   distance    uint16 x 4  centimetres to whatever is in front, right, back and
+//                           left (SONAR_FRONT...), SONAR_NONE = no echo: nothing near
+//
+// Calibration command, act -> sense, 2 bytes (onboard ball calibration, see
+// calibrateBall in src/act.cpp):
+//   command     uint8   CAL_START, CAL_STOP, CAL_SAVE or CAL_CANCEL
+//   spin        uint8   SPIN_FAR, SPIN_MIDDLE or SPIN_NEAR (CAL_START and CAL_STOP)
+//
+// Calibration status, sense -> act, in reply to each command and every 200 ms
+// while a spin records, 6 bytes:
+//   state       uint8   CAL_IDLE ... CAL_NOTHING_TO_SAVE
+//   spin        uint8   the spin it's about
+//   readings    uint16  readings recorded in that spin
+//   raw         uint16  hundredths, that spin's average raw intensity
 //
 // Goals payload, camera -> act, after every camera frame, 14 bytes. Yellow
 // goal, then blue, each:
@@ -79,6 +95,28 @@ constexpr uint8_t GOALS_PAYLOAD = GOAL_COUNT * GOAL_BYTES;
 constexpr uint8_t GOALS_MESSAGE = HEADER + GOALS_PAYLOAD + 1;
 constexpr uint8_t MSG_CAMERA_STATUS = 5;
 constexpr uint8_t CAMERA_STATUS_PAYLOAD = 3;
+constexpr uint8_t MSG_SONAR = 6;
+constexpr uint8_t SONAR_COUNT = 4;
+constexpr uint8_t SONAR_FRONT = 0, SONAR_RIGHT = 1, SONAR_BACK = 2, SONAR_LEFT = 3;  // order in the payload
+constexpr uint16_t SONAR_NONE = 0xFFFF;  // no echo: nothing near that side
+constexpr uint8_t SONAR_PAYLOAD = 2 * SONAR_COUNT;
+constexpr uint8_t SONAR_MESSAGE = HEADER + SONAR_PAYLOAD + 1;
+constexpr uint8_t MSG_CAL = 7;
+constexpr uint8_t CAL_PAYLOAD = 2;
+constexpr uint8_t CAL_MESSAGE = HEADER + CAL_PAYLOAD + 1;
+constexpr uint8_t CAL_START = 1, CAL_STOP = 2, CAL_SAVE = 3, CAL_CANCEL = 4;
+// The spins, farthest first: the order of the levels in the intensity table
+constexpr uint8_t SPIN_FAR = 0, SPIN_MIDDLE = 1, SPIN_NEAR = 2, SPIN_COUNT = 3;
+constexpr uint8_t MSG_CAL_STATUS = 8;
+constexpr uint8_t CAL_STATUS_PAYLOAD = 6;
+constexpr uint8_t CAL_STATUS_MESSAGE = HEADER + CAL_STATUS_PAYLOAD + 1;
+constexpr uint8_t CAL_IDLE = 0;
+constexpr uint8_t CAL_RECORDING = 1;
+constexpr uint8_t CAL_SPIN_OK = 2;
+constexpr uint8_t CAL_SPIN_MISSED = 3;      // too much of the turn missing: turn steadily, all the way
+constexpr uint8_t CAL_SPIN_BLIND = 4;       // it barely saw the ball
+constexpr uint8_t CAL_SAVED = 5;            // saved, and in use from now on
+constexpr uint8_t CAL_NOTHING_TO_SAVE = 6;  // no good spin to save
 
 // Payload length a known type must have, or 0 for a type this build doesn't know
 inline uint8_t payloadLength(uint8_t type) {
@@ -88,6 +126,9 @@ inline uint8_t payloadLength(uint8_t type) {
     case MSG_LINE: return LINE_PAYLOAD;
     case MSG_GOALS: return GOALS_PAYLOAD;
     case MSG_CAMERA_STATUS: return CAMERA_STATUS_PAYLOAD;
+    case MSG_SONAR: return SONAR_PAYLOAD;
+    case MSG_CAL: return CAL_PAYLOAD;
+    case MSG_CAL_STATUS: return CAL_STATUS_PAYLOAD;
     default: return 0;
   }
 }
@@ -97,6 +138,7 @@ struct Ball {
   float directionDeg;  // counter-clockwise from the front, 0-360
   float intensity;
   float confidence;  // 0-1
+  bool far = false;  // no 40 kHz port sees it, only 38 kHz: beyond about 1.2 m
 };
 
 // CRC-8, polynomial 0x07. Catches any single wrong byte and most worse damage.
@@ -127,7 +169,7 @@ inline uint8_t encodeBall(const Ball& ball, uint8_t sequence, uint8_t* out) {
   out[2] = MSG_BALL;
   out[3] = BALL_PAYLOAD;
   out[4] = sequence;
-  out[5] = ball.seen ? 1 : 0;
+  out[5] = (ball.seen ? 1 : 0) | (ball.far ? 2 : 0);
   out[6] = direction & 0xFF;
   out[7] = direction >> 8;
   out[8] = intensity & 0xFF;
@@ -140,6 +182,7 @@ inline uint8_t encodeBall(const Ball& ball, uint8_t sequence, uint8_t* out) {
 inline bool decodeBall(const uint8_t* payload, uint8_t length, Ball* ball) {
   if (length != BALL_PAYLOAD) return false;
   ball->seen = payload[0] & 1;
+  ball->far = payload[0] & 2;
   ball->directionDeg = (payload[1] | (payload[2] << 8)) / 100.0f;
   ball->intensity = (payload[3] | (payload[4] << 8)) / 100.0f;
   ball->confidence = payload[5] / 255.0f;
@@ -187,6 +230,81 @@ inline uint8_t encodeLine(uint16_t channels, uint8_t sequence, uint8_t* out) {
 inline bool decodeLine(const uint8_t* payload, uint8_t length, uint16_t* channels) {
   if (length != LINE_PAYLOAD) return false;
   *channels = payload[0] | (payload[1] << 8);
+  return true;
+}
+
+// Fills out[SONAR_MESSAGE] and returns its size. cm: front, right, back, left
+inline uint8_t encodeSonar(const uint16_t cm[SONAR_COUNT], uint8_t sequence, uint8_t* out) {
+  out[0] = START_1;
+  out[1] = START_2;
+  out[2] = MSG_SONAR;
+  out[3] = SONAR_PAYLOAD;
+  out[4] = sequence;
+  for (int i = 0; i < SONAR_COUNT; i++) {
+    out[5 + 2 * i] = cm[i] & 0xFF;
+    out[6 + 2 * i] = cm[i] >> 8;
+  }
+  out[5 + SONAR_PAYLOAD] = crc8(out + 2, HEADER - 2 + SONAR_PAYLOAD);
+  return SONAR_MESSAGE;
+}
+
+inline bool decodeSonar(const uint8_t* payload, uint8_t length, uint16_t cm[SONAR_COUNT]) {
+  if (length != SONAR_PAYLOAD) return false;
+  for (int i = 0; i < SONAR_COUNT; i++) cm[i] = payload[2 * i] | (payload[2 * i + 1] << 8);
+  return true;
+}
+
+// Fills out[CAL_MESSAGE] and returns its size
+inline uint8_t encodeCal(uint8_t command, uint8_t spin, uint8_t sequence, uint8_t* out) {
+  out[0] = START_1;
+  out[1] = START_2;
+  out[2] = MSG_CAL;
+  out[3] = CAL_PAYLOAD;
+  out[4] = sequence;
+  out[5] = command;
+  out[6] = spin;
+  out[7] = crc8(out + 2, HEADER - 2 + CAL_PAYLOAD);
+  return CAL_MESSAGE;
+}
+
+inline bool decodeCal(const uint8_t* payload, uint8_t length, uint8_t* command, uint8_t* spin) {
+  if (length != CAL_PAYLOAD || payload[1] >= SPIN_COUNT) return false;
+  *command = payload[0];
+  *spin = payload[1];
+  return true;
+}
+
+struct CalStatus {
+  uint8_t state = CAL_IDLE;
+  uint8_t spin = 0;
+  uint16_t readings = 0;
+  float raw = 0.0f;  // that spin's average raw intensity
+};
+
+// Fills out[CAL_STATUS_MESSAGE] and returns its size
+inline uint8_t encodeCalStatus(const CalStatus& status, uint8_t sequence, uint8_t* out) {
+  const uint16_t raw = toHundredths(status.raw, 655.0f);
+  out[0] = START_1;
+  out[1] = START_2;
+  out[2] = MSG_CAL_STATUS;
+  out[3] = CAL_STATUS_PAYLOAD;
+  out[4] = sequence;
+  out[5] = status.state;
+  out[6] = status.spin;
+  out[7] = status.readings & 0xFF;
+  out[8] = status.readings >> 8;
+  out[9] = raw & 0xFF;
+  out[10] = raw >> 8;
+  out[11] = crc8(out + 2, HEADER - 2 + CAL_STATUS_PAYLOAD);
+  return CAL_STATUS_MESSAGE;
+}
+
+inline bool decodeCalStatus(const uint8_t* payload, uint8_t length, CalStatus* status) {
+  if (length != CAL_STATUS_PAYLOAD) return false;
+  status->state = payload[0];
+  status->spin = payload[1];
+  status->readings = payload[2] | (payload[3] << 8);
+  status->raw = (payload[4] | (payload[5] << 8)) / 100.0f;
   return true;
 }
 

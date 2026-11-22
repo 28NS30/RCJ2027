@@ -12,10 +12,15 @@ the turn and says where the ball really was. From the same spins it:
     include/ball_ports_cal.h), starting from the board's table in
     include/ball_ports.h, which also fixes which receiver each port has.
     Gyro spins only; without the gyro the layout stays as it is
-  - evens out intensity across directions (writes include/ball_intensity_cal.h)
+  - evens out intensity across directions (writes include/ball_intensity_cal.h),
+    each spin to a fixed intensity (SPIN_TARGET), the scale src/act.cpp's
+    orbit is set for
   - shows how far off the direction reading is all the way round
-  - prints each spin's average intensity, for setting ORBIT_INTENSITY
 then offers to flash the sense board.
+
+Without the laptop, button 3 on the act board's start screen does the
+intensity part on the robot (calibrateBall in src/act.cpp). Flashing a table
+from here replaces one made on the robot.
 
 Look at a saved recording again without the robot:
 
@@ -51,7 +56,12 @@ START_LIMIT_DEG = 30
 BINS = 32  # directions, 11.25 deg apart
 MAX_EMPTY_BINS = 8  # filled in from their neighbours
 MIN_LEVEL_GAP = 2.0  # spins closer than this in intensity are too alike to help
+# What each spin reads once evened out: same as SPIN_TARGET in include/ball_intensity.h
+SPIN_TARGET = {"far": 7.3, "middle": 11.5, "near": 34.0}
 TEENSY_VID = 0x16C0
+# Sent to the sense board for a reading every 50 ms (it prints every 200 ms
+# otherwise) until it restarts
+FAST_PRINTS = b"c"
 BALL = re.compile(r"BALL: direction=([\d.]+) deg .*?raw=([\d.]+)")
 RAW = re.compile(r"RAW: s=\d+ c=[\d,]+ on=([\d,]+) t=([\d,]+)")
 HEADING = re.compile(r" hdg=(-?[\d.]+)")
@@ -142,7 +152,9 @@ def open_link(port):
             sys.exit(f"{len(found)} Teensys are plugged in but none is sending ball readings.\n"
                      "Flash the sense board with only it plugged in, or pick it with --port.")
         sys.exit("No Teensy found. Check the USB cable and that the sense board is on.")
-    return serial.Serial(port, 115200, timeout=0.2)
+    link = serial.Serial(port, 115200, timeout=0.2)
+    link.write(FAST_PRINTS)
+    return link
 
 
 def upload():
@@ -231,6 +243,7 @@ def record_spin(link, name, where, board):
         if answer == "s":
             return None
 
+        link.write(FAST_PRINTS)  # again, in case the board restarted
         drain(link)
         lines, seen, blind, old = [], 0, 0, 0
         turned, last_heading = 0.0, None
@@ -539,7 +552,7 @@ def spin_readings(lines, ports):
     return [r for r in (estimate(*raw, ports) for raw in map(parse_raw, lines) if raw) if r]
 
 
-def write_ports(path, ports):
+def write_ports(path, ports, receivers):
     degrees, kinds, gains = ports
     floats = lambda values, digits: ", ".join(f"{v:.{digits}f}f" for v in values)
     path.write_text(
@@ -553,19 +566,32 @@ def write_ports(path, ports):
         f"constexpr float IR_PORT_DEGREES[{len(degrees)}] = {{{floats(degrees, 1)}}};\n"
         f"constexpr uint8_t IR_PORT_KIND[{len(kinds)}] = {{{', '.join(map(str, kinds))}}};\n"
         f"constexpr float IR_PORT_GAIN[{len(gains)}] = {{{floats(gains, 3)}}};\n"
+        "// The receiver on every port, used for the direction or not, for the\n"
+        "// far flag in src/sense.cpp\n"
+        f"constexpr uint8_t IR_PORT_RECEIVER[{len(receivers)}] = {{{', '.join(map(str, receivers))}}};\n"
         "\n#endif\n")
 
 
-def read_ports(path):
-    """(degrees, kinds, gains); gains are all 1 in files from before they existed."""
+def port_arrays(path):
+    """{name: [values]} of the constexpr arrays in a port header, comments left out."""
     text = re.sub(r"//[^\n]*", "", path.read_text())
-    numbers = lambda name: re.search(name + r"\[\d+\] = \{([^}]*)\}", text)
-    values = lambda match: [v.strip().rstrip("f") for v in match[1].split(",") if v.strip()]
-    degrees = [float(v) for v in values(numbers("IR_PORT_DEGREES"))]
-    kinds = [int(v) for v in values(numbers("IR_PORT_KIND"))]
-    gains = numbers("IR_PORT_GAIN")
-    gains = [float(v) for v in values(gains)] if gains else [1.0] * len(kinds)
-    return degrees, kinds, gains
+    return {name: [float(v.strip().rstrip("f")) for v in body.split(",") if v.strip()]
+            for name, body in re.findall(r"(IR_PORT_\w+)\[\d+\] = \{([^}]*)\}", text)}
+
+
+def read_ports(path):
+    """(degrees, kinds, gains), kind 0 for a port that's off (IR_PORT_OFF in the
+    board's table); gains are all 1 where the file has none."""
+    arrays = port_arrays(path)
+    kinds = [int(k) for k in arrays["IR_PORT_KIND"]]
+    off = arrays.get("IR_PORT_OFF", [0] * len(kinds))
+    kinds = [0 if o else k for k, o in zip(kinds, off)]
+    return arrays["IR_PORT_DEGREES"], kinds, arrays.get("IR_PORT_GAIN", [1.0] * len(kinds))
+
+
+def read_receivers(path):
+    """The receiver on every port of the board's table, off or not."""
+    return [int(k) for k in port_arrays(path)["IR_PORT_KIND"]]
 
 
 def ports_report(ports, board):
@@ -617,11 +643,17 @@ def pav(values):
     return [v for v, n in blocks for _ in range(n)]
 
 
-def build_table(binned):
-    """binned: per spin, raw intensity in each direction. Returns (targets,
-    raw[bin][level]) with levels ordered farthest first."""
-    order = sorted(range(len(binned)), key=lambda k: statistics.mean(binned[k]))
-    targets = [statistics.mean(binned[k]) for k in order]
+def spin_order(names):
+    """Indexes of the spins, farthest first."""
+    return sorted(range(len(names)), key=lambda k: SPIN_TARGET[names[k]])
+
+
+def build_table(binned, names):
+    """binned: per spin, raw intensity in each direction; names: which spin
+    each is. Returns (targets, raw[bin][level]) with levels ordered farthest
+    first. Same as buildTable in include/ball_intensity.h."""
+    order = spin_order(names)
+    targets = [SPIN_TARGET[names[k]] for k in order]
     raw = [pav([binned[k][b] for k in order]) for b in range(BINS)]
     return targets, raw
 
@@ -678,7 +710,8 @@ def intensity_report(names, readings, binned, table):
     if len(names) >= 3:
         print("  Check, each middle spin corrected using only the others:")
         for k in order[1:-1]:
-            others = build_table([binned[j] for j in range(len(names)) if j != k])
+            rest = [j for j in range(len(names)) if j != k]
+            others = build_table([binned[j] for j in rest], [names[j] for j in rest])
             print(f"    {names[k]}: {spread(readings[k], lambda d, r: r):.1f} -> "
                   f"{spread(readings[k], lambda d, r: correct(others, r, d)):.1f}")
 
@@ -763,22 +796,21 @@ def main():
             sys.exit(f"The {name} spin missed too many directions. Redo it, turning steadily.")
         binned.append(values)
 
-    table = build_table(binned)
-    for a, b in zip(table[0], table[0][1:]):
+    table = build_table(binned, names)
+    means = [statistics.mean(binned[k]) for k in spin_order(names)]
+    for a, b in zip(means, means[1:]):
         if b - a < MIN_LEVEL_GAP:
             print(f"\nTwo spins read about the same ({a:.1f} and {b:.1f}). Put the ball "
                   "nearer or farther apart next time.")
     intensity_report(names, readings, binned, table)
     direction_report(names, lines, fronts, ports)
 
-    near = max(range(len(names)), key=lambda k: statistics.mean(binned[k]))
-    print(f"\nORBIT_INTENSITY in src/act.cpp is where the robot starts going round the ball.")
-    print(f"The {names[near]} spin averaged {statistics.mean(binned[near]):.0f}: using that puts "
-          f"the circle about where that ball was.")
+    print("\nEach spin now reads " + ", ".join(f"{n} {SPIN_TARGET[n]:g}" for n in names) +
+          ": the scale ORBIT_INTENSITY in src/act.cpp is set for.")
 
     print()
     if fitted:
-        write_ports(args.ports, fitted)
+        write_ports(args.ports, fitted, read_receivers(BOARD_HEADER))
         print(f"Wrote {args.ports}")
     write_header(args.header, table)
     print(f"Wrote {args.header}")

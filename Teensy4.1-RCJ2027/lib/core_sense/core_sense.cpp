@@ -10,6 +10,24 @@ const uint8_t IR_PINS[IR_COUNT] = {
 uint16_t irValue[IR_COUNT];
 uint16_t irSamples = 0;
 
+const uint8_t US_TRIG[US_COUNT] = {25, 37, 40, 41};  // front, right, back, left
+const uint8_t US_ECHO[US_COUNT] = {26, 27, 28, 31};
+uint16_t sonarCm[US_COUNT] = {ball_link::SONAR_NONE, ball_link::SONAR_NONE, ball_link::SONAR_NONE,
+                              ball_link::SONAR_NONE};
+
+// Each echo pin's rising and falling edge, timed in its interrupt so nothing waits
+static volatile uint32_t echoRise[US_COUNT], echoFall[US_COUNT];
+static volatile bool echoDone[US_COUNT];
+template <int i>
+static void onEcho() {
+    if (digitalRead(US_ECHO[i])) {
+        echoRise[i] = micros();
+    } else {
+        echoFall[i] = micros();
+        echoDone[i] = true;
+    }
+}
+
 // About 2 ball pulse cycles (roughly 833 us each), so every window contains at
 // least one full burst wherever it starts.
 static const uint32_t IR_WINDOW_US = 1667;
@@ -19,13 +37,21 @@ uint16_t avg_ls[32];
 uint32_t lineState = 0xFFFFFFFF;
 
 ActHeading actHeading;
+CalCommand calCommand;
 
 // Reads what the act board has sent and keeps the newest gyro heading
 void update_act_link() {
     static ball_link::Parser parser;
     static bool received = false;
     while (ACT_LINK.available()) {
-        if (!parser.feed(ACT_LINK.read()) || parser.type() != ball_link::MSG_HEADING) continue;
+        if (!parser.feed(ACT_LINK.read())) continue;
+        if (parser.type() == ball_link::MSG_CAL) {
+            if (ball_link::decodeCal(parser.payload(), parser.length(), &calCommand.command, &calCommand.spin)) {
+                calCommand.pending = true;
+            }
+            continue;
+        }
+        if (parser.type() != ball_link::MSG_HEADING) continue;
         float heading;
         if (!ball_link::decodeHeading(parser.payload(), parser.length(), &heading)) continue;
         actHeading.heading = heading;
@@ -41,6 +67,13 @@ void core_sense_init() {
     pinMode(LINE_SCAN_BUTTON, INPUT_PULLUP);
     for (int i = 0; i < IR_COUNT; i++) {
         pinMode(IR_PINS[i], INPUT);
+    }
+    static void (*const echoHandlers[US_COUNT])() = {onEcho<0>, onEcho<1>, onEcho<2>, onEcho<3>};
+    for (int i = 0; i < US_COUNT; i++) {
+        pinMode(US_TRIG[i], OUTPUT);
+        digitalWriteFast(US_TRIG[i], LOW);
+        pinMode(US_ECHO[i], INPUT);
+        attachInterrupt(digitalPinToInterrupt(US_ECHO[i]), echoHandlers[i], CHANGE);
     }
     pinMode(PIN_0, OUTPUT);
     pinMode(PIN_1, OUTPUT);
@@ -172,4 +205,54 @@ bool calibrate_line_sensor() {
         }
     }
     return scanning;
+}
+
+// Ultrasonics in opposite pairs, front and back together, then right and
+// left: facing away from each other they don't hear each other's sound, so a
+// pair can go at once. Each pair gets SONAR_SLOT_US, long enough for an echo
+// from across the field, so each sensor reads about every 50 ms. A reading is
+// the median of its last 3, so one stray echo doesn't count.
+static const uint32_t SONAR_SLOT_US = 25000;
+static const uint32_t SONAR_US_PER_CM = 58;  // there and back, at 343 m/s
+static const uint16_t SONAR_MAX_CM = 300;    // further, or no echo: SONAR_NONE
+
+static uint16_t median3(uint16_t a, uint16_t b, uint16_t c) {
+    return max(min(a, b), min(max(a, b), c));
+}
+
+bool update_sonar() {
+    static int pair = -1;  // 0: front and back, 1: right and left, -1: not started
+    static uint32_t firedUs = 0;
+    static uint16_t last[US_COUNT][3] = {
+        {ball_link::SONAR_NONE, ball_link::SONAR_NONE, ball_link::SONAR_NONE},
+        {ball_link::SONAR_NONE, ball_link::SONAR_NONE, ball_link::SONAR_NONE},
+        {ball_link::SONAR_NONE, ball_link::SONAR_NONE, ball_link::SONAR_NONE},
+        {ball_link::SONAR_NONE, ball_link::SONAR_NONE, ball_link::SONAR_NONE}};
+    static uint8_t next[US_COUNT] = {};
+    if (pair >= 0 && micros() - firedUs < SONAR_SLOT_US) return false;
+
+    // The pair that just had its turn: an echo that started after the
+    // trigger and ended in time, or nothing there
+    const bool fresh = pair >= 0;
+    for (int i = pair; fresh && i < US_COUNT; i += 2) {
+        uint16_t cm = ball_link::SONAR_NONE;
+        if (echoDone[i] && echoRise[i] - firedUs < SONAR_SLOT_US) {
+            const uint32_t d = (echoFall[i] - echoRise[i]) / SONAR_US_PER_CM;
+            if (d <= SONAR_MAX_CM) cm = d;
+        }
+        last[i][next[i]] = cm;
+        next[i] = (next[i] + 1) % 3;
+        sonarCm[i] = median3(last[i][0], last[i][1], last[i][2]);
+    }
+
+    // The other pair's turn
+    pair = pair == 0 ? 1 : 0;
+    for (int i = pair; i < US_COUNT; i += 2) {
+        echoDone[i] = false;
+        digitalWriteFast(US_TRIG[i], HIGH);
+    }
+    delayMicroseconds(10);
+    for (int i = pair; i < US_COUNT; i += 2) digitalWriteFast(US_TRIG[i], LOW);
+    firedUs = micros();
+    return fresh;
 }

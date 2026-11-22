@@ -25,7 +25,7 @@ from pathlib import Path
 TEENSY_VID = 0x16C0
 RECORDINGS = Path(__file__).resolve().parent / "recordings"
 PAUSE_S = 2.0  # this long without driving ends a run
-PHASES = ["line", "arc", "push", "carry"]  # "line" is the straight run in to the ball
+PHASES = ["line", "arc", "push", "carry", "straight"]  # "line": the run in to the circle; "straight": at a far ball
 
 
 def teensy_ports():

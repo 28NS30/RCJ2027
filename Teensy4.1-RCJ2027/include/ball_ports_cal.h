@@ -8,8 +8,11 @@
 // (narrow beam), 38 = 38 kHz (sees all round), 0 = not used; and its gain,
 // how much it counts towards the direction (less for bunched ports, which
 // would otherwise pull a near ball their way)
-constexpr float IR_PORT_DEGREES[20] = {270.0f, 320.0f, 318.8f, 311.2f, 336.2f, 0.0f, 0.0f, 0.0f, 23.8f, 48.8f, 41.2f, 40.0f, 90.0f, 123.8f, 129.4f, 170.0f, 180.0f, 190.0f, 230.6f, 236.2f};
-constexpr uint8_t IR_PORT_KIND[20] = {40, 38, 38, 40, 40, 0, 38, 0, 40, 40, 38, 38, 40, 38, 40, 40, 38, 40, 40, 38};
-constexpr float IR_PORT_GAIN[20] = {1.523f, 0.650f, 1.125f, 2.897f, 2.414f, 1.000f, 1.094f, 1.000f, 2.414f, 2.897f, 1.125f, 0.650f, 1.523f, 1.000f, 3.320f, 3.206f, 1.539f, 3.206f, 3.320f, 1.000f};
+constexpr float IR_PORT_DEGREES[20] = {271.2f, 262.5f, 311.9f, 311.9f, 333.8f, 330.0f, 0.0f, 30.0f, 26.2f, 48.1f, 48.1f, 97.5f, 88.8f, 123.8f, 127.5f, 168.8f, 180.0f, 191.2f, 232.5f, 236.2f};
+constexpr uint8_t IR_PORT_KIND[20] = {40, 38, 38, 40, 40, 40, 38, 40, 40, 40, 38, 38, 40, 38, 40, 40, 38, 40, 40, 38};
+constexpr float IR_PORT_GAIN[20] = {0.683f, 0.547f, 1.000f, 1.594f, 2.317f, 0.901f, 0.914f, 0.901f, 2.317f, 1.594f, 1.000f, 0.547f, 0.683f, 1.000f, 1.824f, 1.431f, 1.000f, 1.431f, 1.824f, 1.000f};
+// The receiver on every port, used for the direction or not, for the
+// far flag in src/sense.cpp
+constexpr uint8_t IR_PORT_RECEIVER[20] = {40, 38, 38, 40, 40, 40, 38, 40, 40, 40, 38, 38, 40, 38, 40, 40, 38, 40, 40, 38};
 
 #endif

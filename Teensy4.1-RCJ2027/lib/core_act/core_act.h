@@ -84,10 +84,10 @@ struct RobotState {
     float P_factor = 0.5f;           // omega per degree of heading error, on top of the kick
     float min_omega = 16.0f;         // motor %, the kick added to it while correcting. The
                                      // wheels need about this to turn it from standing:
-                                     // MIN_SPEED (22) puts 14-17 on them
+                                     // driving at 22 puts 14-17 on them
     float kick_fade_dps = 30.0f;     // deg a second: the kick fades out as it turns this fast,
                                      // so it only gets it going, never speeds up a turn
-    float D_factor = 0.10f;          // omega per deg a second it's turning, against the turn:
+    float D_factor = 0.05f;          // omega per deg a second it's turning, against the turn:
                                      // brakes it so it doesn't swing past and back (the wobble).
                                      // Still wobbles: raise it. Creeps up on the heading: lower it
 };
@@ -99,8 +99,26 @@ struct BallData {
     float angle = 90.0f;      // same convention as heading: 90 = ahead, CCW positive
     float intensity = 0.0f;   // higher = closer
     float confidence = 0.0f;  // 0-1, how concentrated the ball is in one direction
+    bool far = false;         // no 40 kHz port sees it, only 38 kHz: beyond about 1.2 m
     uint32_t dropped = 0;     // messages lost or damaged on the way
     uint32_t received = 0;    // goes up by one for each new reading
+};
+
+// Ultrasonic distances from the sense board, kept up to date by update_ball_data()
+struct SonarData {
+    bool linked = false;  // a reading arrived in the last 200 ms
+    uint16_t cm[4] = {0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF};  // front, right, back, left;
+                          // 0xFFFF (ball_link::SONAR_NONE) = no echo, nothing near
+};
+
+// The sense board's answers during the onboard ball calibration (see MSG_CAL
+// in include/ball_link.h), kept up to date by update_ball_data()
+struct CalData {
+    uint32_t updates = 0;   // +1 for each answer, so a change means a new one
+    uint8_t state = 0;      // ball_link::CAL_IDLE ...
+    uint8_t spin = 0;       // ball_link::SPIN_FAR ...
+    uint16_t readings = 0;  // readings recorded in that spin
+    float raw = 0.0f;       // that spin's average raw intensity
 };
 
 // Line sensors on the sense board, kept up to date by update_ball_data()
@@ -151,6 +169,8 @@ extern GyroData gyroData;
 extern RobotState robot;
 extern BallData ballData;
 extern LineData lineData;
+extern SonarData sonarData;
+extern CalData calData;
 extern GoalData goalData;
 extern Adafruit_SSD1306 display;
 
@@ -159,6 +179,7 @@ void update_gyro_sensor();
 void update_ball_data();   // call every loop: ball and line sensors from the sense board
 void update_camera();      // call every loop
 void print_camera_timing(); // call every loop: prints CAMTIME: once a second
+void send_cal(uint8_t command, uint8_t spin);  // a ball_link::CAL_... command to the sense board
 bool line_flag();          // PIN_0 or PIN_1 is HIGH: the sense board sees a line now
 bool line_stop();          // call every loop: true if the flag went up since the last call or is up now
 void line_stop_arm(bool armed); // false: the flag no longer stops the motors (it already knows the line)

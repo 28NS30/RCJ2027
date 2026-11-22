@@ -30,6 +30,13 @@
 #define LS_M2 15 // reserved, channel 16-31
 #define LS_COUNT 16 // channels in use (M1 only), 32 when M2 is used
 
+// Ultrasonic sensors (HC-SR04 style): front, right, back, left, the order of
+// ball_link's sonar message. A 10 us pulse on the trigger, then the echo pin
+// is high for as long as the sound took there and back.
+#define US_COUNT 4
+extern const uint8_t US_TRIG[US_COUNT];  // 25, 37, 40, 41
+extern const uint8_t US_ECHO[US_COUNT];  // 26, 27, 28, 31
+
 extern const uint8_t IR_PINS[IR_COUNT];
 extern uint16_t irValue[IR_COUNT]; // higher = ball closer
 extern uint16_t irSamples;         // samples per sensor behind the current irValue
@@ -42,9 +49,20 @@ struct ActHeading {
 };
 extern ActHeading actHeading;
 
+// The latest onboard calibration command from the act board (see MSG_CAL in
+// include/ball_link.h), kept by update_act_link() until the program takes it
+struct CalCommand {
+    bool pending = false;  // a command arrived that hasn't been handled yet
+    uint8_t command = 0;   // ball_link::CAL_START ...
+    uint8_t spin = 0;      // ball_link::SPIN_FAR ...
+};
+extern CalCommand calCommand;
+
 extern uint16_t lsRaw[32];    // last analog reading per line sensor channel
 extern uint16_t avg_ls[32];   // threshold per line sensor channel
 extern uint32_t lineState;    // bit = 0 when reading below threshold for 2 scans in a row
+extern uint16_t sonarCm[US_COUNT];  // front, right, back, left: median of the last 3 readings,
+                                    // ball_link::SONAR_NONE = no echo (nothing near)
 
 void core_sense_init();
 void update_ball_sensor();
@@ -53,4 +71,5 @@ void fast_update_line_sensor();
 bool calibrate_line_sensor(); // true while scanning
 uint32_t line_channels();     // bit i set = channel i sees a line (lineState inverted)
 void set_line_flag(bool line); // PIN_0 and PIN_1 to the act board
+bool update_sonar();           // call every loop: fires the ultrasonics in turn, true when new readings are in
 #endif

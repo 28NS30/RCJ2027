@@ -1,9 +1,10 @@
-// Ultrasonic sensor test, edge timing: trigger pin 32, echo pin 26. Build it
+// Ultrasonic sensor test, edge timing, on the sense board: the front sensor
+// (trigger pin 25, echo pin 26; the others: 37/27, 40/28, 41/31). Build it
 // with program_name = tests/sonar_test in platformio.ini. Touches no other pin.
 // For each ping: how long until echo goes high (the sensor firing), and how
 // long it stays high (the distance, or the sensor's own "nothing" timeout).
 #include <Arduino.h>
-constexpr int TRIG = 32, ECHO = 26;
+constexpr int TRIG = 25, ECHO = 26;
 
 void setup() {
   Serial.begin(115200);
