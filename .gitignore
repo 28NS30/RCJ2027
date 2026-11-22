@@ -4,3 +4,6 @@ Teensy4.1-RCJ2027/.vscode/.browse_c_cpp.db*
 Teensy4.1-RCJ2027/.vscode/c_cpp_properties.json
 Teensy4.1-RCJ2027/.vscode/launch.json
 Teensy4.1-RCJ2027/.vscode/ipch
+.DS_Store
+__pycache__/
+dist/
