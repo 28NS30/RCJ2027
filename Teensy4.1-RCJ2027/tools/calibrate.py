@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Ball sensor calibration: three spins, about a minute. With the sense board
+"""Ball sensor calibration: three or four spins, about a minute. With the sense board
 on USB:
 
     ~/.platformio/penv/bin/python tools/calibrate.py
 
 For each spin, put the ball down straight in front of the robot (near,
-middle, far; nothing to measure) and turn the robot once, in place, by hand.
+middle, far, and touching it; nothing to measure) and turn the robot once, in
+place, by hand.
 Have the act board on too (battery off, act board on USB): its gyro measures
 the turn and says where the ball really was. From the same spins it:
   - fits which way each IR port points and how much it counts (writes
@@ -45,7 +46,8 @@ RECORDINGS = PROJECT / "tools" / "recordings"
 # (name, where the ball goes, label in cm). The labels are only for reports.
 SPINS = [("near", "about 20 cm (a hand's width) straight in front of the robot", 20),
          ("middle", "about 60 cm straight in front of the robot", 60),
-         ("far", "about 1.2 m straight in front of the robot", 120)]
+         ("far", "about 1.2 m straight in front of the robot", 120),
+         ("touch", "pressed against the front of the robot", 0)]
 TURN_DEG = 370  # a little over one turn, so every direction is covered
 MIN_TURN_DEG = 340
 MAX_SPIN_SECONDS = 40
@@ -57,7 +59,7 @@ BINS = 32  # directions, 11.25 deg apart
 MAX_EMPTY_BINS = 8  # filled in from their neighbours
 MIN_LEVEL_GAP = 2.0  # spins closer than this in intensity are too alike to help
 # What each spin reads once evened out: same as SPIN_TARGET in include/ball_intensity.h
-SPIN_TARGET = {"far": 7.3, "middle": 11.5, "near": 34.0}
+SPIN_TARGET = {"far": 7.3, "middle": 11.5, "near": 34.0, "touch": 60.0}
 TEENSY_VID = 0x16C0
 # Sent to the sense board for a reading every 50 ms (it prints every 200 ms
 # otherwise) until it restarts
@@ -411,7 +413,8 @@ def fit_ports(spins, board):
     pull it their way. A port that looks stuck low or never sees the ball is
     only reported, never turned off here."""
     rows = [(b, on, t, NEAR_WEIGHT if name == "near" else 1.0)
-            for name, _, lines, front in spins if front for b, on, t in bearings(lines)]
+            for name, _, lines, front in spins if front and name != "touch"  # intensity only
+            for b, on, t in bearings(lines)]
     if len(rows) < 20:
         return None
     degrees, kinds, _ = board
@@ -663,10 +666,14 @@ def correct_bin(table, b, raw):
     targets, points = table[0], table[1][b]
     if raw <= points[0]:
         return raw * targets[0] / points[0] if points[0] > 0 else raw
+    below = 0  # the level under raw; a spin no brighter than the one before isn't a level
     for k in range(1, len(targets)):
+        if points[k] <= points[below]:
+            continue
         if raw < points[k]:
-            return targets[k - 1] + (targets[k] - targets[k - 1]) * (raw - points[k - 1]) / (points[k] - points[k - 1])
-    return targets[-1] + raw - points[-1]
+            return targets[below] + (targets[k] - targets[below]) * (raw - points[below]) / (points[k] - points[below])
+        below = k
+    return targets[below] + raw - points[below]
 
 
 def correct(table, raw, direction):

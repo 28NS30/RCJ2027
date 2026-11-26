@@ -24,9 +24,15 @@ constexpr float IR_PORT_DEGREES[20] = {
     270, 270, 315, 315, 330, 355,   0,   5,  30,  45,  // ports 1-10
      45,  90,  90, 135, 140, 170, 180, 190, 220, 225,  // ports 11-20
 };
+// 1/2 and 12/13 (the pairs facing right and left) are the other way round
+// from upstream's table since 2026-11-25: that day's spin shows 1 and 13
+// seeing the ball from all round (38 kHz) and 2 and 12 only when it's on
+// their side (40 kHz). On 2026-11-21 it was 1 and 13 that were narrow. With
+// the old kinds a ball to one side read as on the other past a hand or two
+// away, and the two always-on ports put a floor of 17 under the raw intensity.
 constexpr uint8_t IR_PORT_KIND[20] = {
-    40, 38, 38, 40, 40, 40, 38, 40, 40, 40,  // ports 1-10
-    38, 38, 40, 38, 40, 40, 38, 40, 40, 38,  // ports 11-20
+    38, 40, 38, 40, 40, 40, 38, 40, 40, 40,  // ports 1-10
+    38, 40, 38, 38, 40, 40, 38, 40, 40, 38,  // ports 11-20
 };
 constexpr uint8_t IR_PORT_OFF[20] = {
      0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  // ports 1-10

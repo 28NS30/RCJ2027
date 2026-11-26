@@ -1,0 +1,307 @@
+LINK LOST
+LINK LOST
+LINK LOST
+LINK LOST
+LINK LOST
+LINK LOST
+LINK LOST
+LINK LOST
+LINK LOST
+LINK LOST
+BLL: none sB: none signal=0.000
+LINK LOST
+LINK LOST
+LINK LOST
+LINK LOST
+LINK LOST
+LINK LOST
+LINK LOST
+LINK LOST
+BLL: none sign: none signal=0.000
+LINK LOST
+BLL: none sL: none signal=0.000
+LINK LOST
+LINK LOST
+BLL: none sign: none signal=0.0: ALL: none signa: none signal=0.Bnone signal=0.000
+LINK LOST
+LINK LOST
+LINK LOST
+LINK LOST
+LINK LOST
+LINK LOST
+BLL: none B: none signal=0.000 none signal=0.000
+BL: none signal=0.000
+LINK LOST
+ALL: none signal=0.000
+RBLL: none signal=0.000
+B: none signal=0.000
+B none signal=0.000
+L: none signal=0.000
+LINK LOST
+LINK LOST
+BLL: noneB: none signal=0.000
+LINK LOST
+LINK LOST
+ALL: none signal=0.000
+RBLL: none signal=0.0Bnone signal=0.000
+LINK LOST
+LINK LOST
+BLL: none signalB none signal=0.: none signal=0.00 none signal=0.000
+B none signal=0B none signal=0.000
+B none signal=0.000
+LINK LOST
+LINK LOST
+LINK LOST
+BLL: none signa: none signalB: none signal=0.000
+LINK LOST
+LINK LOST
+LINK LOST
+LINK LOST
+LINK LOST
+BLL: none L: none signal=0.0Bnone signal=0.000
+ALL: none signal=0. none signal=0.000
+Bnone signal=0.0: none signB: none signalL: none signal=0.000
+B none signal=0.0Bnone signal=0.000
+LINK LOST
+LINK LOST
+LINK LOST
+LINK LOST
+LINK LOST
+LINK LOST
+BLL: none signaB none signal=0.000
+Bnone signal=0.000Bnone signBLL: none signaB: none signaB none signal=: none signal=0.00: none signal=0.000
+Bnone signal=B: none signal=0.000B none signal=0.0B none signal=0.0: none signal=B none signal=B: none signal=0.000
+ALL: none signal=0: none signal=0.000
+B: none signal=0.000
+LINK LOST
+BLL: none signal=0.000
+Bone signal=0.000Bnone signal=0.000
+BL: none signa: none signal=0.000
+RAW: s=1653 c=0,0ALL: none signalB none signalB: none signal=0.000
+LINK LOST
+BLL: none signa: none signal=0.000
+LINK LOST
+LINK LOST
+ALL: noneL: none sign noBL: none signal=0.000
+Bnone signal=0.000
+B none signal=0.00Bnone signal=0.000
+: none signal=0.000
+: none signal=0.000
+LINK LOST
+LINK LOST
+LINK LOST
+LINK LOST
+BLL: none sigL: none signal=0.000
+LINK LOST
+LINK LOST
+LINK LOST
+LINK LOST
+BLL: none signal=0 none signal=0.000
+Bnone signal=0.000
+B none signa: none signal=0.000Bnone signal=0.000
+LINK LOST
+LINK LOST
+LINK LOST
+BLL: none signal=0.000
+B signal=0.000
+LINK LOST
+LINK LOST
+BLL: none sL: none signaB: none signal=0.000
+LINK LOST
+LINK LOST
+BLL: none signal=0Bnone signal=0.: none signal=0.00Bnone signal=0: none signal=0.000
+LINK LOST
+BLL: none sigBL: none signal=0.: none signal=0.000
+LINK LOST
+LINK LOST
+BLL: none sign: none signal=0.000
+Bnone signal=0.000
+: none signal=0.000
+none signal=0.000
+LINK LOST
+LINK LOST
+BAL: none signal=0.000
+RAW: s=1652B signal=0.000
+RBLL: none signaB none signal=0.000
+LINK LOST
+LINK LOST
+BLL: none signaBnone signal=0.000
+LINK LOST
+BLL: none sign: none signal=0.000Bone signal=0.000
+LINK LOST
+BLL: none sign: none signal=0.000
+LINK LOST
+LINK LOST
+LINK LOST
+LINK LOST
+LINK LOST
+BLL: none signal none signal=0.000
+: none signal=0.000
+LINK LOST
+LINK LOST
+LINK LOST
+LINK LOST
+BLL: none signal=0.000
+LINK LOST
+LINK LOST
+BLL: none signal=0. none signal=0.000
+LINK LOST
+LINK LOST
+BLL: none sB: none signal=0.000
+LINK LOST
+BLL: none signal=0.00one signal=0.000
+LINK LOST
+BLL: none sL: none signal=0.000
+: none signal=0.000
+none signal=0.000
+LINK LOST
+CAL: using the onboard intensity table
+BALL: none signal=0.000
+RAW: s=1653 c=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 on=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 t=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SONAR: - - - -
+LINE:1111111111111111
+LINEVAL: 429 422 426 429 440 448 452 440 428 429 431 417 397 418 426 410
+BALL: none signal=0.000
+RAW: s=1653 c=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 on=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 t=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SONAR: - - - -
+LINE:1111111111111111
+LINEVAL: 287 278 238 264 268 298 328 291 248 263 308 253 262 282 303 260
+BALL: none signal=0.000
+RAW: s=1653 c=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 on=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 t=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SONAR: 48 - - -
+LINE:1111111111111111
+LINEVAL: 279 271 227 250 257 286 321 285 242 261 294 246 254 277 295 252
+BALL: none signal=0.000
+RAW: s=1653 c=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 on=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 t=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SONAR: 5 - 138 -
+LINE:1111111111111111
+LINEVAL: 276 268 222 246 254 283 318 283 241 262 286 243 250 277 293 249
+BALL: none signal=0.000
+RAW: s=1653 c=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 on=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 t=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SONAR: 6 - 138 -
+LINE:1111111111111111
+LINEVAL: 275 266 220 243 252 281 318 283 240 260 285 244 248 276 292 248
+BALL: none signal=0.000
+RAW: s=1653 c=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 on=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 t=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SONAR: 6 - 138 -
+LINE:1111111111111111
+LINEVAL: 275 267 219 242 251 281 318 283 240 261 283 242 249 277 292 247
+BALL: none signal=0.000
+RAW: s=1653 c=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 on=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 t=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SONAR: 9 - 138 -
+LINE:1111111111111111
+LINEVAL: 275 266 218 241 250 280 316 282 240 261 282 242 248 278 292 248
+BALL: none signal=0.000
+RAW: s=1653 c=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 on=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 t=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SONAR: 9 - 138 -
+LINE:1111111111111111
+LINEVAL: 275 266 218 240 250 279 317 282 241 262 281 243 248 279 292 247
+BALL: none signal=0.000
+RAW: s=1653 c=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 on=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 t=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SONAR: 11 - 138 -
+LINE:1111111111111111
+LINEVAL: 275 265 217 240 250 280 313 283 240 262 280 243 248 279 292 248
+BALL: none signal=0.000
+RAW: s=1653 c=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 on=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 t=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SONAR: 7 - 138 -
+LINE:1111111111111111
+LINEVAL: 275 266 217 239 250 279 317 282 240 262 281 242 249 280 291 247
+BALL: none signal=0.000
+RAW: s=1653 c=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 on=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 t=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+SONAR: 11 - 138 -
+LINE:1111111111111111
+LINEVAL: 275 265 217 238 249 278 316 282 240 262 280 242 248 279 292 246
+BALL: none signal=0.000
+RAW: s=1653 c=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 on=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 t=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 hdg=0.72
+SONAR: 18 - 138 -
+LINE:1111111111111111
+LINEVAL: 275 266 217 239 249 279 316 282 240 262 278 242 246 279 292 246
+BALL: none signal=0.000
+RAW: s=1654 c=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 on=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 t=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 hdg=0.72
+SONAR: 19 - 138 -
+LINE:1111111111111111
+LINEVAL: 274 265 217 238 249 278 317 282 240 261 278 241 246 277 290 245
+BALL: none signal=0.000
+RAW: s=1653 c=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 on=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 t=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 hdg=0.72
+SONAR: 19 - 138 -
+LINE:1111111111111111
+LINEVAL: 274 265 216 238 248 277 316 281 240 261 278 241 245 277 290 244
+BALL: none signal=0.000
+RAW: s=1653 c=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 on=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 t=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 hdg=0.73
+SONAR: 20 - 138 -
+LINE:1111111111111111
+LINEVAL: 273 264 215 236 248 277 315 281 239 260 277 240 245 275 290 245
+BALL: none signal=0.000
+RAW: s=1653 c=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 on=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 t=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 hdg=0.73
+SONAR: 19 - 138 -
+LINE:1111111111111111
+LINEVAL: 272 263 215 237 248 277 315 280 239 260 277 239 245 276 289 244
+BALL: none signal=0.000
+RAW: s=1653 c=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 on=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 t=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 hdg=0.73
+SONAR: 9 - 138 -
+LINE:1111111111111111
+LINEVAL: 272 263 215 236 247 277 315 281 239 260 276 240 244 276 289 244
+BALL: none signal=0.000
+RAW: s=1653 c=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 on=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 t=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 hdg=0.72
+SONAR: 9 - 138 -
+LINE:1111111111111111
+LINEVAL: 273 264 215 236 247 277 315 281 240 260 277 240 245 277 290 244
+BALL: none signal=0.000
+RAW: s=1653 c=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 on=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 t=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 hdg=0.73
+SONAR: 9 - 138 -
+LINE:1111111111111111
+LINEVAL: 275 266 217 239 250 279 318 283 241 263 278 242 246 280 292 247
+LINK LOST
+LINK LOST
+LINK LOST
+LINK LOST
+OLED initialized
+WAITING: press button 1 to start
+CAMERA: linked=0 bytes=0 rejected=0 frames=0 fps=0
+LINK LOST
+OLED initialized
+WAITING: press button 1 to start
+CAMERA: linked=0 bytes=0 rejected=0 frames=0 fps=0
+WAITING: press button 1 to start
+CAMERA: linked=0 bytes=0 rejected=0 frames=0 fps=0
+WAITING: press button 1 to start
+CAMERA: linked=0 bytes=0 rejected=0 frames=0 fps=0
+CAMTIME: seconds=1.00 bytes=0 messages=0 gap_min_us=0 gap_avg_us=0 gap_max_us=0  irq=0 irq_us=0.0 irq_max_us=0.00 irq_cpu=0.0000%  read_calls=64784 read_us=10906.6 read_max_us=0.57
+LINK LOST
+OLED initialized
+WAITING: press button 1 to start
+CAMERA: linked=0 bytes=0 rejected=0 frames=0 fps=0
+WAITING: press button 1 to start
+CAMERA: linked=0 bytes=0 rejected=0 frames=0 fps=0
+LINK LOST
+OLED initialized
+WAITING: press button 1 to start
+CAMERA: linked=0 bytes=0 rejected=0 frames=0 fps=0
+WAITING: press button 1 to start
+CAMERA: linked=0 bytes=0 rejected=0 frames=0 fps=0
+LINK LOST
+OLED initialized
+WAITING: press button 1 to start
+CAMERA: linked=0 bytes=0 rejected=0 frames=0 fps=0
+WAITING: press button 1 to start
+CAMERA: linked=0 bytes=0 rejected=0 frames=0 fps=0
+LINK LOST
+OLED initialized
+WAITING: press button 1 to start
+CAMERA: linked=0 bytes=0 rejected=0 frames=0 fps=0
+WAITING: press button 1 to start
+CAMERA: linked=0 bytes=0 rejected=0 frames=0 fps=0
+WAITING: press button 1 to start
+CAMERA: linked=0 bytes=0 rejected=0 frames=0 fps=0
+CAMTIME: seconds=1.00 bytes=0 messages=0 gap_min_us=0 gap_avg_us=0 gap_max_us=0  irq=0 irq_us=0.0 irq_max_us=0.00 irq_cpu=0.0000%  read_calls=68257 read_us=11490.3 read_max_us=0.57
+WAITING: press button 1 to start
+CAMERA: linked=0 bytes=0 rejected=0 frames=0 fps=0
+WAITING: press button 1 to start
+CAMERA: linked=0 bytes=0 rejected=0 frames=0 fps=0
+CAMTIME: seconds=1.00 bytes=0 messages=0 gap_min_us=0 gap_avg_us=0 gap_max_us=0  irq=0 irq_us=0.0 irq_max_us=0.00 irq_cpu=0.0000%  read_calls=71765 read_us=12081.5 read_max_us=0.57
+WAITING: press button 1 to start
+CAMERA: linked=0 bytes=0 rejected=0 frames=0 fps=0
+WAITING: press button 1 to start
+CAMERA: linked=0 bytes=0 rejected=0 frames=0 fps=0
+CAMTIME: seconds=1.00 bytes=0 messages=0 gap_min_us=0 gap_avg_us=0 gap_max_us=0  irq=0 irq_us=0.0 irq_max_us=0.00 irq_cpu=0.0000%  read_calls=68331 read_us=11501.2 read_max_us=0.58
+LINK LOST

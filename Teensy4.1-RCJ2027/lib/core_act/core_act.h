@@ -22,6 +22,9 @@
 
 #define SLP 11
 #define BALL_POSESSION 38
+// Kicker, as the team wired it (upstream src/act_kicker.cpp, 2026-11-22)
+#define KICKER_CHARGE_PIN 33  // HIGH = the P-MOS that charges the capacitor is on
+#define KICKER_FIRE_PIN 32    // HIGH = the capacitor empties through the solenoid
 #define START_BUTTON 27 // button 1 (SW1), pressed = LOW (INPUT_PULLUP)
 #define SW2 26          // button 2: turns the OLED on and off during a run
 #define SW3 31          // button 3, not used yet
@@ -141,6 +144,10 @@ struct GoalView {
     float rawAngle = 0.0f;    // as the camera sent it, for setting CAMERA_FRONT_DEG
     float radius = 0.0f;      // pixels from the mirror centre to the goal's inner edge, higher = farther
     uint16_t pixels = 0;      // goal pixels the camera matched
+    float width = 0.0f;       // degrees from one end of the goal to the other as the camera
+                              // sees it. 0 = not known: the camera doesn't send it (an older
+                              // main.py), or the goal isn't seen
+    float middle = 90.0f;     // halfway between its two ends, same convention as angle
 };
 
 // Both goals from the camera, kept up to date by update_camera(). angle,
@@ -184,6 +191,25 @@ bool line_flag();          // PIN_0 or PIN_1 is HIGH: the sense board sees a lin
 bool line_stop();          // call every loop: true if the flag went up since the last call or is up now
 void line_stop_arm(bool armed); // false: the flag no longer stops the motors (it already knows the line)
 void drawMessage(const char* msg);
+
+// --- Kicker ---
+// See the kicker section in core_act.cpp. Both pins are off from
+// core_act_init on; nothing charges until kicker_arm(true).
+enum KickerState : uint8_t {
+    KICKER_IDLE,    // not charging (not armed, or about to start)
+    KICKER_RAMP,    // charging, the first second: switched on and off so it starts gently
+    KICKER_HOLD,    // charging, fully on
+    KICKER_READY,   // charged, charging off: kicker_kick() fires
+    KICKER_DEAD,    // kicking: charging off, the short wait before the fire pin
+    KICKER_FIRING,  // kicking: the fire pin is on
+};
+void kicker_arm(bool armed);  // true: charge now, and again after every kick. false: stop
+                              // charging (what the capacitor holds stays in it)
+void kicker_update();         // call every loop
+KickerState kicker_state();
+bool kicker_kick();           // fires if it's ready and returns true; otherwise does nothing
+uint32_t kicker_kicks();      // kicks so far
+uint32_t kicker_ms_to_ready(); // while it charges: ms until it's ready. Otherwise 0
 
 // --- Motors ---
 void SetMotorSpeed(uint8_t port, float speed);   // port 1-4, speed -100..100

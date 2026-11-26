@@ -19,12 +19,16 @@
 namespace ball_intensity {
 
 constexpr int BINS = 32;  // directions, the first centred on straight ahead
-constexpr int MAX_LEVELS = 3;  // spins: far, middle, near
+constexpr int MAX_LEVELS = 4;  // spins: far, middle, near, touching
 constexpr int MAX_EMPTY_BINS = 8;  // filled in from their neighbours; more and the spin is no good
 // What each spin reads once evened out, farthest first (ball_link's SPIN_FAR,
-// SPIN_MIDDLE, SPIN_NEAR). Fixed, at the scale src/act.cpp's orbit is set
-// for, so ORBIT_INTENSITY means the same after every calibration.
-constexpr float SPIN_TARGET[MAX_LEVELS] = {7.3f, 11.5f, 34.0f};
+// SPIN_MIDDLE, SPIN_NEAR, SPIN_TOUCH). Fixed, at the scale src/act.cpp's orbit
+// is set for, so ORBIT_INTENSITY means the same after every calibration.
+// Touching (the ball pressed against the robot) is 60: a round number well
+// above near, picked before any touching spin had been recorded (2026-11-22).
+// Without that spin, readings above near go up one for one with the raw
+// intensity, which isn't evened out across directions.
+constexpr float SPIN_TARGET[MAX_LEVELS] = {7.3f, 11.5f, 34.0f, 60.0f};
 static_assert(INTENSITY_BINS == BINS, "ball_intensity_cal.h has another number of directions");
 static_assert(INTENSITY_LEVELS <= MAX_LEVELS, "ball_intensity_cal.h has too many spins");
 
@@ -48,14 +52,19 @@ inline Table builtIn() {
 inline float correctBin(const Table& table, int bin, float raw) {
   const float* points = table.raw[bin];
   const float* target = table.target;
-  const int last = table.levels - 1;
   if (raw <= points[0]) return points[0] > 0.0f ? raw * target[0] / points[0] : raw;
-  for (int k = 1; k <= last; k++) {
-    if (raw < points[k]) {  // so points[k] > points[k - 1]
-      return target[k - 1] + (target[k] - target[k - 1]) * (raw - points[k - 1]) / (points[k] - points[k - 1]);
+  // A spin no brighter here than the one before it (buildTable gave them the
+  // same value) isn't a level of its own: counting it made the intensity jump
+  // from one spin's target to the next at that value
+  int below = 0;  // the level under raw
+  for (int k = 1; k < table.levels; k++) {
+    if (points[k] <= points[below]) continue;
+    if (raw < points[k]) {
+      return target[below] + (target[k] - target[below]) * (raw - points[below]) / (points[k] - points[below]);
     }
+    below = k;
   }
-  return target[last] + raw - points[last];
+  return target[below] + raw - points[below];
 }
 
 // angleDegrees: ball direction, counter-clockwise from the front

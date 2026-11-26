@@ -36,7 +36,7 @@
 // Calibration command, act -> sense, 2 bytes (onboard ball calibration, see
 // calibrateBall in src/act.cpp):
 //   command     uint8   CAL_START, CAL_STOP, CAL_SAVE or CAL_CANCEL
-//   spin        uint8   SPIN_FAR, SPIN_MIDDLE or SPIN_NEAR (CAL_START and CAL_STOP)
+//   spin        uint8   SPIN_FAR, SPIN_MIDDLE, SPIN_NEAR or SPIN_TOUCH (CAL_START and CAL_STOP)
 //
 // Calibration status, sense -> act, in reply to each command and every 200 ms
 // while a spin records, 6 bytes:
@@ -53,6 +53,14 @@
 //   radius      uint16  hundredths of a pixel from the mirror centre to the goal's
 //                       inner edge (its bottom, nearest the robot), higher = farther
 //   pixels      uint16  how many pixels matched the goal's colour
+//
+// Goal spans payload, camera -> act, after every GOALS message, 8 bytes.
+// Yellow goal, then blue, each (both 0 while that goal isn't seen):
+//   start       uint16  hundredths of a degree around the camera image: one end
+//   end         uint16  of the goal, and the other, going round the way the
+//                       angle grows. How wide the goal looks is end - start
+// Its own message so GOALS stays as it was: a camera without it, or a reader
+// that doesn't know it, still works.
 //
 // Camera status payload, camera -> act, twice a second, 3 bytes:
 //   version     uint8   CAMERA_PROTOCOL of the camera script
@@ -94,6 +102,8 @@ constexpr uint8_t GOAL_BYTES = 7;
 constexpr uint8_t GOALS_PAYLOAD = GOAL_COUNT * GOAL_BYTES;
 constexpr uint8_t GOALS_MESSAGE = HEADER + GOALS_PAYLOAD + 1;
 constexpr uint8_t MSG_CAMERA_STATUS = 5;
+constexpr uint8_t MSG_GOAL_SPANS = 9;
+constexpr uint8_t GOAL_SPANS_PAYLOAD = GOAL_COUNT * 4;
 constexpr uint8_t CAMERA_STATUS_PAYLOAD = 3;
 constexpr uint8_t MSG_SONAR = 6;
 constexpr uint8_t SONAR_COUNT = 4;
@@ -106,7 +116,7 @@ constexpr uint8_t CAL_PAYLOAD = 2;
 constexpr uint8_t CAL_MESSAGE = HEADER + CAL_PAYLOAD + 1;
 constexpr uint8_t CAL_START = 1, CAL_STOP = 2, CAL_SAVE = 3, CAL_CANCEL = 4;
 // The spins, farthest first: the order of the levels in the intensity table
-constexpr uint8_t SPIN_FAR = 0, SPIN_MIDDLE = 1, SPIN_NEAR = 2, SPIN_COUNT = 3;
+constexpr uint8_t SPIN_FAR = 0, SPIN_MIDDLE = 1, SPIN_NEAR = 2, SPIN_TOUCH = 3, SPIN_COUNT = 4;
 constexpr uint8_t MSG_CAL_STATUS = 8;
 constexpr uint8_t CAL_STATUS_PAYLOAD = 6;
 constexpr uint8_t CAL_STATUS_MESSAGE = HEADER + CAL_STATUS_PAYLOAD + 1;
@@ -126,6 +136,7 @@ inline uint8_t payloadLength(uint8_t type) {
     case MSG_LINE: return LINE_PAYLOAD;
     case MSG_GOALS: return GOALS_PAYLOAD;
     case MSG_CAMERA_STATUS: return CAMERA_STATUS_PAYLOAD;
+    case MSG_GOAL_SPANS: return GOAL_SPANS_PAYLOAD;
     case MSG_SONAR: return SONAR_PAYLOAD;
     case MSG_CAL: return CAL_PAYLOAD;
     case MSG_CAL_STATUS: return CAL_STATUS_PAYLOAD;
@@ -330,6 +341,25 @@ inline bool decodeGoals(const uint8_t* payload, uint8_t length, Goal* goals) {
     goals[i].directionDeg = direction / 100.0f;
     goals[i].radius = (p[3] | (p[4] << 8)) / 100.0f;
     goals[i].pixels = p[5] | (p[6] << 8);
+  }
+  return true;
+}
+
+// A goal's two ends as the camera saw them, around the camera image, 0-360.
+// Only means something while that goal is seen (the GOALS message says)
+struct GoalSpan {
+  float startDeg, endDeg;  // going round the way the angle grows
+};
+
+// Fills spans[GOAL_COUNT], yellow then blue
+inline bool decodeGoalSpans(const uint8_t* payload, uint8_t length, GoalSpan* spans) {
+  if (length != GOAL_SPANS_PAYLOAD) return false;
+  for (int i = 0; i < GOAL_COUNT; i++) {
+    const uint8_t* p = payload + i * 4;
+    const uint16_t start = p[0] | (p[1] << 8), end = p[2] | (p[3] << 8);
+    if (start >= 36000 || end >= 36000) return false;
+    spans[i].startDeg = start / 100.0f;
+    spans[i].endDeg = end / 100.0f;
   }
   return true;
 }

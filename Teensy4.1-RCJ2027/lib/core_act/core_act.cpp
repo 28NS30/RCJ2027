@@ -93,7 +93,139 @@ bool line_stop() {
     return flagged || line_flag();
 }
 
+// ===== Kicker =====
+// 12 V -> boost -> P-MOS (KICKER_CHARGE_PIN) -> 20000 uF capacitor -> solenoid,
+// let go by KICKER_FIRE_PIN. The sequence and the times are the team's
+// (upstream src/act_kicker.cpp, 2026-11-22):
+//  - Charging: for the first KICKER_RAMP_MS the P-MOS is switched at 1 kHz, on
+//    for a share of each millisecond that grows from none to all, so the empty
+//    capacitor doesn't pull a surge. Then fully on until KICKER_CHARGE_MS
+//    after the start, then off: ready.
+//  - Kicking: charging off, KICKER_DEAD_US, then the fire pin on for
+//    KICKER_FIRE_US.
+//  - The two are never on together.
+// The 1 kHz switching is a timer interrupt, not analogWrite: pin 33 shares its
+// PWM timer (FlexPWM2.0) with pin 4, motor 3, so setting pin 33 to 1 kHz would
+// set motor 3's too. The kick's two waits use the same timer, so the fire pin
+// goes off on time whatever the loop is doing (an OLED redraw holds it 25 ms).
+constexpr uint32_t KICKER_RAMP_MS = 1000;     // the gentle start
+constexpr uint32_t KICKER_CHARGE_MS = 10000;  // charging in all, the ramp included
+constexpr uint32_t KICKER_PERIOD_US = 1000;   // 1 kHz, slow enough for the P-MOS to switch fully
+constexpr uint32_t KICKER_EDGE_US = 20;       // shorter than this on (or off) isn't switched for
+constexpr uint32_t KICKER_DEAD_US = 2000;     // charging off -> fire pin on
+constexpr uint32_t KICKER_FIRE_US = 10000;    // how long the fire pin stays on
+
+static IntervalTimer kickerTimer;
+static volatile KickerState kickerState = KICKER_IDLE;
+static volatile uint32_t kickerChargeStartMs = 0;
+static volatile bool kickerChargeOn = false;  // the P-MOS, during the ramp
+static bool kickerArmed = false;
+static uint32_t kickerKicks = 0;
+
+// The timer: the next edge of the ramp's switching, or the next step of a kick
+static void kickerInterrupt() {
+    switch (kickerState) {
+    case KICKER_RAMP: {
+        const uint32_t ms = millis() - kickerChargeStartMs;
+        if (ms >= KICKER_RAMP_MS) {  // the ramp is over: fully on, kicker_update() ends the charge
+            digitalWriteFast(KICKER_CHARGE_PIN, HIGH);
+            kickerState = KICKER_HOLD;
+            kickerTimer.end();
+            break;
+        }
+        const uint32_t onUs = ms * KICKER_PERIOD_US / KICKER_RAMP_MS;  // of each period
+        if (onUs < KICKER_EDGE_US || onUs > KICKER_PERIOD_US - KICKER_EDGE_US) {
+            kickerChargeOn = onUs >= KICKER_EDGE_US;  // too short to switch: off (or on) all period
+            digitalWriteFast(KICKER_CHARGE_PIN, kickerChargeOn ? HIGH : LOW);
+            kickerTimer.begin(kickerInterrupt, KICKER_PERIOD_US);
+        } else {
+            kickerChargeOn = !kickerChargeOn;
+            digitalWriteFast(KICKER_CHARGE_PIN, kickerChargeOn ? HIGH : LOW);
+            kickerTimer.begin(kickerInterrupt, kickerChargeOn ? onUs : KICKER_PERIOD_US - onUs);
+        }
+        break;
+    }
+    case KICKER_DEAD:
+        digitalWriteFast(KICKER_FIRE_PIN, HIGH);
+        kickerState = KICKER_FIRING;
+        kickerTimer.begin(kickerInterrupt, KICKER_FIRE_US);
+        break;
+    case KICKER_FIRING:
+        digitalWriteFast(KICKER_FIRE_PIN, LOW);
+        kickerState = KICKER_IDLE;  // kicker_update() starts the next charge
+        kickerTimer.end();
+        break;
+    default:
+        kickerTimer.end();
+        break;
+    }
+}
+
+// Both off. First thing in core_act_init
+static void kickerOff() {
+    pinMode(KICKER_FIRE_PIN, OUTPUT);
+    digitalWriteFast(KICKER_FIRE_PIN, LOW);
+    pinMode(KICKER_CHARGE_PIN, OUTPUT);
+    digitalWriteFast(KICKER_CHARGE_PIN, LOW);
+}
+
+void kicker_arm(bool armed) {
+    kickerArmed = armed;
+    if (armed) return;
+    // Stop charging. A kick under way finishes by itself
+    noInterrupts();
+    if (kickerState == KICKER_RAMP || kickerState == KICKER_HOLD || kickerState == KICKER_READY) {
+        kickerTimer.end();
+        digitalWriteFast(KICKER_CHARGE_PIN, LOW);
+        kickerState = KICKER_IDLE;
+    }
+    interrupts();
+}
+
+void kicker_update() {
+    if (kickerState == KICKER_IDLE && kickerArmed) {
+        // Start charging
+        digitalWriteFast(KICKER_FIRE_PIN, LOW);  // never both on
+        kickerChargeOn = false;
+        kickerChargeStartMs = millis();
+        kickerState = KICKER_RAMP;
+        kickerTimer.begin(kickerInterrupt, KICKER_PERIOD_US);
+    } else if (kickerState == KICKER_HOLD && millis() - kickerChargeStartMs >= KICKER_CHARGE_MS) {
+        digitalWriteFast(KICKER_CHARGE_PIN, LOW);
+        kickerState = KICKER_READY;
+    }
+}
+
+KickerState kicker_state() {
+    return kickerState;
+}
+
+uint32_t kicker_kicks() {
+    return kickerKicks;
+}
+
+uint32_t kicker_ms_to_ready() {
+    if (kickerState != KICKER_RAMP && kickerState != KICKER_HOLD) return 0;
+    const uint32_t charged = millis() - kickerChargeStartMs;
+    return charged < KICKER_CHARGE_MS ? KICKER_CHARGE_MS - charged : 0;
+}
+
+bool kicker_kick() {
+    noInterrupts();
+    const bool ready = kickerState == KICKER_READY;
+    if (ready) {
+        digitalWriteFast(KICKER_CHARGE_PIN, LOW);  // it already is: charging ends before ready
+        kickerState = KICKER_DEAD;
+    }
+    interrupts();
+    if (!ready) return false;
+    kickerTimer.begin(kickerInterrupt, KICKER_DEAD_US);
+    kickerKicks++;
+    return true;
+}
+
 void core_act_init() {
+    kickerOff();  // before anything else
     Serial.begin(115200);
     Serial2.begin(115200);
     SENSE_LINK.begin(ball_link::BAUD);
@@ -309,6 +441,7 @@ void update_camera() {
   static uint8_t lastSequence = 0;
   static uint32_t lastMs = 0, badSoFar = 0;
   static uint32_t refused = 0;  // passed the CRC but held values no camera sends
+  static bool spansArrived = false;  // a GOAL_SPANS message since the last GOALS one
   GoalView* views[ball_link::GOAL_COUNT];
   views[ball_link::GOAL_YELLOW] = &goalData.yellow;
   views[ball_link::GOAL_BLUE] = &goalData.blue;
@@ -327,6 +460,23 @@ void update_camera() {
       goalData.fps = status.fps;
       goalData.exposureLocked = status.exposureLocked;
       goalData.whiteBalanceLocked = status.whiteBalanceLocked;
+      continue;
+    }
+    if (parser.type() == ball_link::MSG_GOAL_SPANS) {
+      ball_link::GoalSpan spans[ball_link::GOAL_COUNT];
+      if (!ball_link::decodeGoalSpans(parser.payload(), parser.length(), spans)) {
+        refused++;
+        continue;
+      }
+      spansArrived = true;
+      for (int i = 0; i < ball_link::GOAL_COUNT; i++) {
+        // How wide, and its middle turned into the robot's angle like the goal's direction
+        const float width = fmodf(spans[i].endDeg - spans[i].startDeg + 360.0f, 360.0f);
+        float middle = fmodf(90.0f + CAMERA_CCW * (spans[i].startDeg + width / 2.0f - CAMERA_FRONT_DEG), 360.0f);
+        if (middle < 0.0f) middle += 360.0f;
+        views[i]->width = lastSeen[i] && width < 180.0f ? width : 0.0f;
+        views[i]->middle = middle;
+      }
       continue;
     }
     if (parser.type() != ball_link::MSG_GOALS) continue;
@@ -353,8 +503,12 @@ void update_camera() {
     }
     lastMessageUs = nowUs;
 
+    // No spans since the last GOALS message: this camera doesn't send them
+    if (!spansArrived) goalData.yellow.width = goalData.blue.width = 0.0f;
+    spansArrived = false;
     for (int i = 0; i < ball_link::GOAL_COUNT; i++) {
       lastSeen[i] = goals[i].seen;
+      if (!lastSeen[i]) views[i]->width = 0.0f;
       if (!lastSeen[i]) continue;
       GoalView& view = *views[i];
       view.rawAngle = goals[i].directionDeg;

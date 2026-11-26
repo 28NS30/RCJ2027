@@ -247,6 +247,7 @@ constexpr int CAL_MIN_READINGS = 40;     // fewer saw the ball: it barely did
 constexpr int SAVED_ADDRESS = 256;       // in EEPROM, clear of the line thresholds at 0
 constexpr uint32_t SAVED_MAGIC = 0x4C414342;  // "BCAL"
 
+static_assert(ball_link::SPIN_COUNT == ball_intensity::MAX_LEVELS, "a level in the table for every spin");
 struct SavedTable {
   uint32_t magic;
   uint32_t builtIn;  // checksum of the built-in table it was saved over
@@ -254,6 +255,21 @@ struct SavedTable {
   uint32_t sum;      // checksum of everything above
 };
 
+bool intensityOnboard = false;  // the table in use was made on the robot (saved in EEPROM)
+// true: the left half of the table (ball to the left) is used for the right
+// half too, mirrored. The board is the same both sides, and the right half of
+// the 2026-11-25 spins came out worse (far and middle the same over more
+// directions). Only the table in use: the saved one keeps both halves.
+constexpr bool MIRROR_LEFT = true;
+
+void useIntensityTable(const ball_intensity::Table& table, bool onboard) {
+  intensityTable = table;
+  intensityOnboard = onboard;
+  if (!MIRROR_LEFT) return;
+  for (int b = 1; b < ball_intensity::BINS / 2; b++) {  // b: left of straight ahead, BINS - b: as far right
+    for (int k = 0; k < ball_intensity::MAX_LEVELS; k++) intensityTable.raw[ball_intensity::BINS - b][k] = table.raw[b][k];
+  }
+}
 bool calRecording = false;
 uint8_t calSpin = 0;
 int calCount = 0;
@@ -277,8 +293,20 @@ void loadIntensityTable() {
   const bool good = saved.magic == SAVED_MAGIC && saved.sum == savedSum(saved) &&
                     saved.builtIn == builtInSum() && saved.table.levels >= 1 &&
                     saved.table.levels <= ball_intensity::MAX_LEVELS;
-  intensityTable = good ? saved.table : ball_intensity::builtIn();
+  useIntensityTable(good ? saved.table : ball_intensity::builtIn(), good);
   Serial.printf("CAL: using the %s intensity table\n", good ? "onboard" : "built-in");
+}
+
+// The table in use, for a laptop to read ('t' over USB): one line per spin,
+// farthest first, its raw intensity in each direction from straight ahead
+void printIntensityTable() {
+  Serial.printf("TABLE: %s%s levels=%ld\n", intensityOnboard ? "onboard" : "built-in",
+                MIRROR_LEFT ? " left-mirrored" : "", (long)intensityTable.levels);
+  for (int k = 0; k < intensityTable.levels; k++) {
+    Serial.printf("TABLE: level=%d target=%.1f raw=", k, intensityTable.target[k]);
+    for (int b = 0; b < ball_intensity::BINS; b++) Serial.printf("%s%.2f", b ? "," : "", intensityTable.raw[b][k]);
+    Serial.println();
+  }
 }
 
 void sendCalStatus(uint8_t state) {
@@ -322,14 +350,14 @@ uint8_t saveTable() {
   saved.table = ball_intensity::buildTable(binned, spins, count);
   saved.sum = savedSum(saved);
   EEPROM.put(SAVED_ADDRESS, saved);
-  intensityTable = saved.table;
+  useIntensityTable(saved.table, true);
   for (bool& good : calGood) good = false;
   return ball_link::CAL_SAVED;
 }
 
 // Call every loop: carries out the act board's commands and records the spin
 void updateCalibration() {
-  static const char* const names[ball_link::SPIN_COUNT] = {"far", "middle", "near"};
+  static const char* const names[ball_link::SPIN_COUNT] = {"far", "middle", "near", "touch"};
   if (calCommand.pending) {
     calCommand.pending = false;
     uint8_t state = ball_link::CAL_IDLE;
@@ -418,9 +446,13 @@ void loop() {
   // up; the sensors keep running at full speed. Not while the line sensor is
   // calibrating, which prints its own. tools/calibrate.py sends 'c' for prints
   // every FAST_PRINT_MS until the next restart: its spins need the readings
-  // that close together.
+  // that close together. 't' prints the intensity table in use.
   static bool fastPrints = false;
-  while (Serial.available()) fastPrints = Serial.read() == 'c' || fastPrints;
+  while (Serial.available()) {
+    const int key = Serial.read();
+    fastPrints = fastPrints || key == 'c';
+    if (key == 't') printIntensityTable();
+  }
   static uint32_t lastPrint = 0;
   if (!scanning && millis() - lastPrint >= (fastPrints ? FAST_PRINT_MS : PRINT_MS)) {
     lastPrint = millis();

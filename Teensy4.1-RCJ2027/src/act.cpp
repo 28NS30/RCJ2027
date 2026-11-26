@@ -7,6 +7,7 @@
 #define UI_BODY_Y 11
 #define UI_ROW 9
 bool lineHolding = false;  // a line is limiting the motion (limitByLine)
+uint32_t lastKickMs = 0;   // millis() of the last kick, for the top bar
 int linesHeld = 0;  // how many lines are limiting the motion: 2 = in a corner
 float planVx = 0.0f, planVy = 0.0f;  // what the plan wants, before the acceleration limit and lines, motor %
 
@@ -16,9 +17,17 @@ void drawTopBar() {
   display.print("H ");
   display.print(gyroData.heading, 1);
   if (line_flag()) {
-    display.setCursor(70, 0);
+    display.setCursor(64, 0);
     display.print("LINE");
   }
+  // Kicker, top right: "KICK!" for a second after each kick, then "K 10s"
+  // counting down while it charges, "K rdy" once it can kick, "K off" when it
+  // isn't charging at all (KICKER false)
+  display.setCursor(98, 0);
+  if (kicker_kicks() > 0 && millis() - lastKickMs < 1000) display.print("KICK!");
+  else if (kicker_state() == KICKER_READY) display.print("K rdy");
+  else if (kicker_state() == KICKER_RAMP || kicker_state() == KICKER_HOLD) display.printf("K %lus", (kicker_ms_to_ready() + 999) / 1000);
+  else display.print("K off");
   display.drawFastHLine(0, 9, SCREEN_WIDTH, SSD1306_WHITE);
 }
 
@@ -100,7 +109,8 @@ void drawPage() {
 // (src/act_circle.cpp is the older way: a circle sized from the intensity.)
 //
 // With the ball close, which way it drives depends only on where the ball is
-// round the robot (degrees from straight ahead, either side):
+// round the robot (degrees from straight ahead, either side; "ahead" is the
+// way to attack, see below, which is the robot's nose once it faces the goal):
 //
 //   ball at               forward                sideways
 //   0 to GO               SPEED                  small, to centre it (LINEUP_GAIN)
@@ -132,12 +142,12 @@ void drawPage() {
 // Tighter costs hits: nothing tells it a ball 15 cm to the side from one at
 // 40 cm, so the closer it cuts in, the more often the ball is nearer than it
 // took it to be.
-constexpr float GO_DEG = 8.0f;       // ball this close to straight ahead: forward at full
+constexpr float GO_DEG = 5.0f;       // ball this close to straight ahead: forward at full
 constexpr float STOP_DEG = 40.0f;    // ball this far off, and close: no forward, only sliding.
                                      // Lower lines up more exactly but ends further behind the ball
 constexpr float STOP_OPEN_DEG = 50.0f;  // the same with the ball not close: it can come forward from
                                         // further off the ball's line while it still has room
-constexpr float BACK_DEG = 75.0f;    // further off than this it backs away.
+constexpr float BACK_DEG = 80.0f;    // further off than this it backs away.
                                      // Higher stops backing sooner: less far behind the ball
 constexpr float BACK_FULL_DEG = 100.0f;  // backing at SPEED from here round, easing off in step down
                                          // to BACK_DEG. So it starts to slow while the ball is still
@@ -161,7 +171,8 @@ constexpr float SIDE_HOLD_DEG = 15.0f;    // ball this close to straight behind 
                                           // ball behind flips it left and right
 
 // How close the ball is, 0 to 1
-constexpr float CLOSE_FROM_INTENSITY = 14.0f;  // this or lower: not close (0), about 60 cm
+constexpr float CLOSE_FROM_INTENSITY = 22.0f;  // this or lower: not close (0). Higher = heads for the
+                                               // ball for longer before it starts round it (14 went round wide)
 constexpr float CLOSE_FULL_INTENSITY = 34.0f;  // this or higher: close (1): about what one port reads
                                                // full. In between in step. Higher = goes round tighter
 static_assert(CLOSE_FROM_INTENSITY < CLOSE_FULL_INTENSITY, "CLOSE_FROM_INTENSITY must be the lower");
@@ -170,10 +181,24 @@ constexpr float CLOSE_FALL = 40.0f;    // intensity a second the held reading co
                                        // sooner between ports; slower is later to see it has gone
 constexpr float BEHIND_CLOSE = 0.3f;   // with the ball behind the robot (150 or more; fading in from
                                        // BESIDE_DEG) it's at least this close
+// Touching: with the ball against the robot and not in front, it never drives
+// into it. Whatever part of the move heads for the ball is taken out, so what
+// is left goes round it (back and across) until the ball is in front. Before
+// this it slid or drove into a ball at its corner or side and pushed it away
+// (2026-11-22). The intensities are on the calibration's scale: near (a hand
+// away) reads 34 and the touching spin 60 (SPIN_TARGET in ball_intensity.h).
+constexpr float TOUCH_FROM_INTENSITY = 42.0f;  // this or lower: not touching. Set it very high
+                                               // (1000) to switch the rule off
+constexpr float TOUCH_FULL_INTENSITY = 54.0f;  // this or higher: touching. In between in step
+constexpr float TOUCH_SIDE_DEG = 20.0f;  // ball this far off straight ahead or more: the rule in
+                                         // full, fading to none at GO_DEG. Nearer ahead than that
+                                         // it's going in, and driving into the ball is the point
+static_assert(TOUCH_FROM_INTENSITY < TOUCH_FULL_INTENSITY && TOUCH_SIDE_DEG > GO_DEG, "touching: from below full, side past GO");
 // Not close: drives for the ball's direction turned further from ahead by
 // LEAD times it, up to LEAD_MAX_DEG
-constexpr float LEAD = 0.5f;
-constexpr float LEAD_MAX_DEG = 22.0f;  // about the way to pass 23 cm beside a ball 60 cm away
+constexpr float LEAD = 1.0f;
+constexpr float LEAD_MAX_DEG = 30.0f;  // 0.5 and 15 (to 2026-11-25) drove nearly at the ball: 11 deg
+                                       // outside one 30 deg off the nose. Higher goes round it wider
 
 // Speed, motor percent. SPEED: for a ball that isn't close, in at a lined-up
 // ball, back past a ball beside it, and carrying. OUT_SPEED: sliding clear of
@@ -239,6 +264,46 @@ bool planFarBall(Vec ball, uint32_t now, Move* move) {
   return true;
 }
 
+// ===== The way to attack =====
+// "Ahead" in the table above is the way to attack, not the way the robot's
+// nose points. They differ whenever it turns to face the goal:
+//  - The heading correction leaves the nose up to 6 degrees off the heading
+//    it's told to face (robot.heading_resume), and a turn is slow: about 2
+//    degrees a second for each degree off, so half a second into a 45 degree
+//    turn it's still some 15 off. Planned from the nose, the path bent with
+//    every turn and every wobble, and it met the ball lined up with wherever
+//    the nose had got to, not with the goal.
+//  - The robot looks at the goal from beside the ball while it goes round, not
+//    from behind it. From there the goal is further round, by BALL_GOAL_SHARE
+//    of the way the ball is off it.
+// So the way to attack is the heading it's told to face (robot.robot_heading:
+// at the goal, or up the field with no goal in view), less BALL_GOAL_SHARE of
+// the ball's direction: about the way from the ball to the goal. The ball's
+// direction is turned into that frame for the planner and the move it gives is
+// turned back for the wheels, so the nose can be anywhere without the path
+// changing. Carrying the ball still goes by the nose: the ball is on it.
+constexpr float BALL_GOAL_SHARE = 0.2f;  // how far the ball is taken to be, over how far the goal
+                                         // is: 0.2 is a ball 30 cm away with the goal 1.5 m away.
+                                         // 0 = straight from the heading it's told to face. Higher
+                                         // backs further past the ball before it comes in
+
+// v turned by deg, counter-clockwise
+Vec turn(Vec v, float deg) {
+  const float c = cosf(deg * DEG_TO_RAD), s = sinf(deg * DEG_TO_RAD);
+  return {v.x * c - v.y * s, v.x * s + v.y * c};
+}
+
+// How far the way to attack is from the robot's nose, degrees: + = to its
+// left. ball: the ball's direction from the nose (unit)
+float attackOffNose(Vec ball) {
+  if (!gyro_fresh()) return 0.0f;  // not holding a heading (headingCorrection): by the nose
+  // The heading it's told to face, from the nose: both are 90 = up the field, CCW positive
+  const float told = remainderf(robot.robot_heading - (90.0f - gyroData.heading), 360.0f) * DEG_TO_RAD;
+  const Vec attack = Vec{-sinf(told), cosf(told)} - ball * BALL_GOAL_SHARE;
+  return atan2f(-attack.x, attack.y) * RAD_TO_DEG;
+}
+float attackTurn = 0.0f;  // attackOffNose as last used, for PATH
+
 float behindSide = 1.0f;  // which way round the ball: +1 or -1
 float ballClose = 0.0f;   // how close the ball is taken to be, 0 to 1 (see CLOSE_FROM_INTENSITY), for PATH
 
@@ -247,7 +312,8 @@ float ramp(float value, float from, float to) {
   return constrain((value - from) / (to - from), 0.0f, 1.0f);
 }
 
-// The way to drive to get behind the ball. ball: the direction it's in (unit).
+// The way to drive to get behind the ball, all of it measured from the way to
+// attack (attackOffNose), not the robot's nose. ball: the direction it's in (unit).
 // velocity: what the wheels were last asked for (motor %), for LINEUP_DAMPING.
 // heldIntensity: the intensity, held (CLOSE_FALL)
 Move planBehindBall(Vec ball, Vec velocity, float heldIntensity) {
@@ -286,6 +352,11 @@ Move planBehindBall(Vec ball, Vec velocity, float heldIntensity) {
   // The ball's side is the left (-x) with behindSide +1
   Vec wanted{-behindSide * towards, forward};
   if (a <= stop) wanted.x -= LINEUP_DAMPING * velocity.x;
+
+  // 3. Touching and not in front: without the part that heads for the ball
+  const float touching = ramp(heldIntensity, TOUCH_FROM_INTENSITY, TOUCH_FULL_INTENSITY) * ramp(away, GO_DEG, TOUCH_SIDE_DEG);
+  const float into = wanted.x * ball.x + wanted.y * ball.y;  // motor % towards the ball
+  if (into > 0.0f) wanted = wanted - ball * (touching * into);
   return {unit(wanted), max(MIN_SPEED, norm(wanted)), a <= stop ? PHASE_PUSH : PHASE_ARC};
 }
 
@@ -318,6 +389,7 @@ Move planBehindBall(Vec ball, Vec velocity, float heldIntensity) {
 // the robot is still pushing towards it: a line can slip between two sensors
 // while it's right there, and forgetting it then would let the robot charge
 // straight over it.
+constexpr bool LINE_SENSORS = false;      // false: lines limit nothing and never stop the motors
 constexpr float LINE_KEEP = 0.85f;        // holds its middle this far inside the line (ring radii):
                                           // just inside the sensor ring. 1 or more and it keeps losing
                                           // sight of the line; lower lets it further onto the line
@@ -501,22 +573,44 @@ bool limitByLine(uint32_t now, Vec* velocity) {
 // speed towards it. Without sonar messages lately it does nothing.
 // The distances count from the line: a wall reads SONAR_LINE_CM with the robot
 // right at the line, so another field only needs that changed.
+constexpr bool SONAR_LIMITS = true;   // false: the ultrasonics limit nothing
 constexpr float SONAR_LINE_CM = 10.0f;                    // what a wall reads with the robot at its line
 constexpr float SONAR_SLOW_CM = SONAR_LINE_CM + 50.0f;   // starts easing off 50 cm before the line
 constexpr float SONAR_CLOSE_CM = SONAR_LINE_CM + 10.0f;  // the last 10 cm before the line: close
 constexpr float SONAR_SPEED = 20.0f;       // the lowest ceiling towards a close side (motor %)
 constexpr float SONAR_CLOSE_SPEED = 30.0f; // ceiling on all motion while anything is close (motor %)
+// The ultrasonics see the ball too: with it on the nose the front one read 5
+// to 8 cm (2026-11-22 21:39 recording), and in the 20:43 one, circling the
+// ball, all motion sat at SONAR_CLOSE_SPEED for 94% of the run. So an
+// ultrasonic that looks the ball's way while the ball is near counts for
+// nothing: what it reads may be the ball. That leaves the robot blind to a
+// wall behind the ball, so towards that side it's held to SONAR_BALL_SPEED:
+// slower than SPEED, as it may meet a line with no warning, but well over
+// SONAR_SPEED, as most of the time there's only the ball there.
+// (With the limits off altogether it ran over the lines at SPEED: the line
+// sensors only see a line once it's under the robot, too late to stop from 80.)
+constexpr float SONAR_BALL_DEG = 40.0f;        // the ball within this of the way an ultrasonic looks,
+constexpr float SONAR_BALL_INTENSITY = 20.0f;  // and this near or nearer (about 40 cm): it may be reading
+                                               // the ball
+constexpr float SONAR_BALL_SPEED = 50.0f;      // ceiling towards that side meanwhile (motor %)
 
-void limitBySonar(Vec* velocity) {
-  if (!sonarData.linked) return;
+// ball: the ball's direction from the nose (unit). ballNear: it's near enough
+// for an ultrasonic to be reading it (SONAR_BALL_INTENSITY, or the robot has it)
+void limitBySonar(Vec* velocity, Vec ball, bool ballNear) {
+  if (!SONAR_LIMITS || !sonarData.linked) return;
   static const Vec side[4] = {{0.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, -1.0f}, {-1.0f, 0.0f}};  // front, right, back, left
   bool close = false;
   for (int i = 0; i < 4; i++) {
-    if (sonarData.cm[i] == ball_link::SONAR_NONE) continue;
-    const float cm = sonarData.cm[i];
-    close = close || cm < SONAR_CLOSE_CM;
-    const float far = constrain((cm - SONAR_CLOSE_CM) / (SONAR_SLOW_CM - SONAR_CLOSE_CM), 0.0f, 1.0f);
-    const float most = SONAR_SPEED + (max(SPEED, SONAR_SPEED) - SONAR_SPEED) * far;
+    float most;
+    if (ballNear && side[i].x * ball.x + side[i].y * ball.y > cosf(SONAR_BALL_DEG * DEG_TO_RAD)) {
+      most = SONAR_BALL_SPEED;  // it may be reading the ball: blind this way
+    } else {
+      if (sonarData.cm[i] == ball_link::SONAR_NONE) continue;
+      const float cm = sonarData.cm[i];
+      close = close || cm < SONAR_CLOSE_CM;
+      const float far = constrain((cm - SONAR_CLOSE_CM) / (SONAR_SLOW_CM - SONAR_CLOSE_CM), 0.0f, 1.0f);
+      most = SONAR_SPEED + (max(SPEED, SONAR_SPEED) - SONAR_SPEED) * far;
+    }
     const float toward = velocity->x * side[i].x + velocity->y * side[i].y;
     if (toward > most) *velocity = *velocity - side[i] * (toward - most);
   }
@@ -548,19 +642,32 @@ bool planAlongLine(Vec ball, Move* move) {
 struct Sample {
   uint32_t ms;
   int16_t angle, intensity, heading;  // tenths
+  int16_t attack;                     // tenths: attackTurn
+  int16_t face;                       // tenths: the heading it's told to face (robot.robot_heading)
+  int16_t goal;                       // tenths: the attack goal's heading round the field as the camera
+                                      // has it, unfiltered (goalFieldHeading); GOAL_UNSEEN = not in view
+  uint8_t sonar[4];                   // cm front, right, back, left; 255 = no echo, or 255 and over
+  uint8_t kicker, kicks;              // kicker_state() (3 = ready) and kicks so far (wraps at 256)
+  uint8_t in;                         // percent: haveShare
+  uint8_t goalWidth;                  // degrees: the attack goal's width as the camera has it, 0 = not known
   uint16_t close;                     // hundredths: ballClose
   int8_t vx, vy;                      // motor percent
   uint8_t flags;                      // bit 0 seen, 1 have, 2 side is +1, 3 line, 4-6 phase, 7 corner
 };
 constexpr int SAMPLES = 9000;  // 3 minutes at SAMPLE_MS
 constexpr uint32_t SAMPLE_MS = 20;
+constexpr int16_t GOAL_UNSEEN = 9999;
+bool goalFieldHeading(float* heading);  // below, with facing the goal
+const GoalView& attackGoal();           // likewise
+extern float haveShare;                 // below, with having the ball
 DMAMEM Sample samples[SAMPLES];  // in the Teensy's second RAM bank
 int sampleCount = 0, sampleNext = 0;
 
 void printSample(const Sample& s) {
-  Serial.printf("PATH: t=%.2f seen=%d have=%d line=%d corner=%d angle=%.1f intensity=%.1f close=%.2f phase=%d side=%+d v=%d,%d hdg=%.1f\n",
+  Serial.printf("PATH: t=%.2f seen=%d have=%d line=%d corner=%d angle=%.1f intensity=%.1f close=%.2f phase=%d side=%+d v=%d,%d hdg=%.1f attack=%.1f face=%.1f goal=%.1f sonar=%u,%u,%u,%u kicker=%u kicks=%u in=%u gw=%u\n",
                 s.ms / 1000.0f, s.flags & 1, (s.flags >> 1) & 1, (s.flags >> 3) & 1, s.flags >> 7, s.angle / 10.0f, s.intensity / 10.0f,
-                s.close / 100.0f, (s.flags >> 4) & 7, (s.flags & 4) ? 1 : -1, s.vx, s.vy, s.heading / 10.0f);
+                s.close / 100.0f, (s.flags >> 4) & 7, (s.flags & 4) ? 1 : -1, s.vx, s.vy, s.heading / 10.0f, s.attack / 10.0f, s.face / 10.0f, s.goal / 10.0f,
+                s.sonar[0], s.sonar[1], s.sonar[2], s.sonar[3], s.kicker, s.kicks, s.in, s.goalWidth);
 }
 
 // Called every loop: records every SAMPLE_MS, and prints live every 3rd sample
@@ -574,6 +681,15 @@ void logPath(uint32_t now, bool have, bool line, Phase phase, Vec velocity) {
   s.angle = lroundf(ballData.angle * 10.0f);
   s.intensity = lroundf(constrain(ballData.intensity, -3000.0f, 3000.0f) * 10.0f);
   s.heading = lroundf(gyroData.heading * 10.0f);
+  s.attack = lroundf(attackTurn * 10.0f);
+  s.face = lroundf(robot.robot_heading * 10.0f);
+  float goalHeading;
+  s.goal = goalFieldHeading(&goalHeading) ? lroundf(goalHeading * 10.0f) : GOAL_UNSEEN;
+  s.kicker = kicker_state();
+  s.in = lroundf(haveShare * 100.0f);
+  s.goalWidth = lroundf(constrain(attackGoal().width, 0.0f, 255.0f));
+  s.kicks = kicker_kicks();
+  for (int i = 0; i < 4; i++) s.sonar[i] = sonarData.linked && sonarData.cm[i] < 255 ? sonarData.cm[i] : 255;
   s.close = lroundf(ballClose * 100.0f);
   s.vx = lroundf(velocity.x);
   s.vy = lroundf(velocity.y);
@@ -596,10 +712,9 @@ void sendRecording() {
 }
 
 // ===== Facing the goal =====
-// The robot turns to face the goal it attacks. The planner works in the
-// robot's frame, so "behind the ball" (the ball between the robot and the way
-// it faces) then means lined up with that goal, and carrying the ball goes
-// towards it. The camera's angle for the goal becomes a heading round the
+// The robot turns to face the goal it attacks. "Behind the ball" then means
+// lined up with that goal (see "The way to attack" above planBehindBall), and
+// carrying the ball goes towards it. The camera's angle for the goal becomes a heading round the
 // field (gyro), held between camera frames and for GOAL_HOLD_MS after the goal
 // drops out of view (a robot in front of it, say). After that it faces the
 // field's forward (90).
@@ -626,7 +741,14 @@ constexpr bool ATTACK_BLUE = true;            // false: attack the yellow goal
 constexpr float GOAL_FACE_LIMIT_DEG = 45.0f;  // furthest it turns from the field's forward, either way
 constexpr uint32_t GOAL_HOLD_MS = 1000;
 constexpr float GOAL_SMOOTH = 0.3f;           // share of each new camera reading taken, 0-1
-constexpr float GOAL_TURN_DPS = 90.0f;        // fastest the heading to face moves, deg a second
+constexpr float GOAL_TURN_DPS = 30.0f;        // fastest the heading to face moves, deg a second. "Behind
+                                              // the ball" is measured from this heading (attackOffNose), so
+                                              // the faster it moves, the more the way round the ball shifts
+                                              // under the robot. At 90 (2026-11-22 recording) it was moving
+                                              // faster than 45 a second for a quarter of the run, between 45
+                                              // and 135, and the robot went round and round the ball. Standing
+                                              // still, the camera's goal jumped 30 degrees for 0.5 to 2 s five
+                                              // times in a minute: at 30 a jump like that moves it far less
 
 const GoalView& attackGoal() { return ATTACK_BLUE ? goalData.blue : goalData.yellow; }
 
@@ -705,8 +827,68 @@ float goalFacingHeading() {
   const float step = GOAL_TURN_DPS * gap / 1000.0f;
   target += constrain(remainderf(wanted - target, 360.0f), -step, step);
   target = 90.0f + remainderf(target - 90.0f, 360.0f);  // kept in -90..270
-  // return target;
-  return 90;
+  return target;
+}
+
+// ===== Having the ball =====
+// The possession sensor's pin doesn't sit LOW while the ball is in: it
+// flickers. In the 2026-11-22 21:39 recording, with the ball against the nose
+// it read LOW in 10 to 20% of samples and never in two running (20 ms apart);
+// with the ball 10 degrees to one side or a hand away, in none. Most likely it
+// answers to the ball's own light, which is pulsed. So "has the ball" goes by
+// the share of the last readings that were LOW, not by the pin's level now.
+constexpr float HAVE_AVERAGE_S = 0.05f;  // the share is over about this long
+constexpr float HAVE_ON_SHARE = 0.05f;   // this share LOW or more: it has the ball
+constexpr float HAVE_OFF_SHARE = 0.02f;  // under this: it doesn't. In between: as it was
+constexpr float HAVE_MOST_WEIGHT = 0.02f;  // the most one reading counts, so that after a long
+                                           // loop (an OLED redraw) one LOW can't make it "have"
+float haveShare = 0.0f;  // share of the possession sensor's last readings that were LOW, for PATH
+
+// Call once every loop. dt: seconds since the last call
+bool haveBall(float dt) {
+  static bool have = false;
+  const float low = digitalRead(BALL_POSESSION) == LOW ? 1.0f : 0.0f;
+  haveShare += (low - haveShare) * min(dt / HAVE_AVERAGE_S, HAVE_MOST_WEIGHT);
+  if (haveShare >= HAVE_ON_SHARE) have = true;
+  else if (haveShare < HAVE_OFF_SHARE) have = false;
+  return have;
+}
+
+// ===== Kicking =====
+// It kicks when all of these hold:
+//  - the kicker is charged (10 s after the start and after each kick),
+//  - the possession sensor has had the ball for KICK_HAVE_MS, so a ball that
+//    only bounces past it doesn't count,
+//  - the robot's nose, which is the way the ball leaves, points into the goal
+//    it attacks: no further from the goal's middle than KICK_GOAL_SHARE of
+//    the way to its end, as the camera sees it. So the nearer the goal, the
+//    wider it looks and the further off its middle a kick may be.
+// Otherwise it carries the ball as before, turning towards the goal, and kicks
+// once they hold. With the goal out of the camera's view it never kicks.
+constexpr bool KICKER = true;             // false: never charges, never kicks
+constexpr float KICK_GOAL_SHARE = 0.6f;   // 1 = anywhere between the goal's two ends as the camera
+                                          // has them. The ball is 7 cm of the goal's 60, and the
+                                          // ends and the nose are each a few degrees out, so less
+constexpr float KICK_AIM_MIN_DEG = 6.0f;  // never asks for closer than this, however narrow the goal
+                                          // looks: the heading correction leaves the nose up to 6
+                                          // off (robot.heading_resume), so it might never kick
+constexpr float KICK_AIM_DEG = 20.0f;     // with a camera that doesn't send the goal's ends (an older
+                                          // main.py): the goal's direction within this of the nose.
+                                          // A goal 60 cm wide reaches this far either side of its
+                                          // middle from about 0.7 m (10: 1.5 m, 15: 1 m, 30: 0.45 m)
+constexpr uint32_t KICK_HAVE_MS = 40;
+
+bool readyToKick(bool have, uint32_t now) {
+  static uint32_t haveSince = 0;
+  static bool had = false;
+  if (have && !had) haveSince = now;
+  had = have;
+  if (!have || now - haveSince < KICK_HAVE_MS) return false;
+  const GoalView& goal = attackGoal();
+  if (!goal.seen) return false;
+  if (goal.width <= 0.0f) return fabsf(remainderf(goal.angle - 90.0f, 360.0f)) <= KICK_AIM_DEG;
+  const float most = max(KICK_AIM_MIN_DEG, KICK_GOAL_SHARE * goal.width / 2.0f);
+  return fabsf(remainderf(goal.middle - 90.0f, 360.0f)) <= most;
 }
 
 void goBehindBall() {
@@ -719,9 +901,13 @@ void goBehindBall() {
   const float dt = min((nowUs - lastUs) * 1e-6f, 0.05f);
   lastUs = nowUs;
 
-  const bool have = digitalRead(BALL_POSESSION) == LOW;  // the possession sensor: LOW = the ball is in
+  const bool have = haveBall(dt);  // the possession sensor, see "Having the ball"
+  if (KICKER && readyToKick(have, now) && kicker_kick()) {
+    lastKickMs = now;
+    Serial.println("KICK");
+  }
   const float a = ballData.angle * DEG_TO_RAD;
-  const Vec ball{cosf(a), sinf(a)};  // the direction the IR says it's in
+  const Vec ball{cosf(a), sinf(a)};  // the direction the IR says it's in, from the robot's nose
   // The intensity, held: up at once, down at CLOSE_FALL (see "How close")
   static float heldIntensity = 0.0f;
   heldIntensity = max(ballData.seen ? ballData.intensity : 0.0f, heldIntensity - CLOSE_FALL * dt);
@@ -733,7 +919,10 @@ void goBehindBall() {
     const Vec aim = ballData.seen ? Vec{ball.x, max(CARRY_LOOKAHEAD, ball.y)} : Vec{0.0f, 1.0f};
     move = {unit(aim), SPEED, PHASE_CARRY};
   } else if (ballData.seen && !planFarBall(ball, now, &move) && !planAlongLine(ball, &move)) {
-    move = planBehindBall(ball, velocity, heldIntensity);
+    // Planned from the way to attack, then turned back to the robot's own frame
+    attackTurn = attackOffNose(ball);
+    move = planBehindBall(turn(ball, -attackTurn), turn(velocity, -attackTurn), heldIntensity);
+    move.direction = turn(move.direction, attackTurn);
   }
 
   // What the plan wants, before the acceleration limit and any line (OLED)
@@ -752,8 +941,10 @@ void goBehindBall() {
   velocity = velocity + change;
 
   // A line limits how far it can go towards it (straight away, no ramp)
-  const bool onLine = limitByLine(now, &velocity);
-  limitBySonar(&velocity);
+  const bool onLine = LINE_SENSORS && limitByLine(now, &velocity);
+  // With the ball in (and the IR maybe not seeing it) it's on the nose
+  const bool ballNear = have || (ballData.seen && heldIntensity >= SONAR_BALL_INTENSITY);
+  limitBySonar(&velocity, have && !ballData.seen ? Vec{0.0f, 1.0f} : ball, ballNear);
 
   logPath(now, have, onLine, move.phase, velocity);
 
@@ -980,17 +1171,19 @@ void calibrateBall() {
     const char* name;
     const char* where;
   };
-  const Spin spins[] = {{ball_link::SPIN_NEAR, "near", "a hand (~20 cm) away"},
+  const Spin spins[] = {{ball_link::SPIN_TOUCH, "touch", "touching the robot"},
+                        {ball_link::SPIN_NEAR, "near", "a hand (~20 cm) away"},
                         {ball_link::SPIN_MIDDLE, "middle", "about 60 cm away"},
                         {ball_link::SPIN_FAR, "far", "about 1.2 m away"}};
+  const int spinCount = sizeof(spins) / sizeof(spins[0]);
   int good = 0;
   if (calCommand(ball_link::CAL_CANCEL, 0) == CAL_NO_ANSWER) {
     calScreen("Ball calibration", "No answer from the", "sense board. Flash it", "with this version?");
     delay(3000);
   } else {
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < spinCount; i++) {
       char title[24];
-      snprintf(title, sizeof(title), "Ball cal %d/3: %s", i + 1, spins[i].name);
+      snprintf(title, sizeof(title), "Ball cal %d/%d: %s", i + 1, spinCount, spins[i].name);
       for (;;) {
         calScreen(title, "Ball straight ahead,", spins[i].where, "", "1: record  3: skip");
         if (calWaitButton() == CAL_BUTTON_3) break;
@@ -1055,6 +1248,7 @@ void drawStartScreen(bool crashed, const char* camera, const char* goal, const c
 
 void setup() {
   core_act_init();
+  line_stop_arm(LINE_SENSORS);  // off: the line flag's interrupt leaves the motors alone
 
   // Restart caused by a software crash? (empty after power loss or a brownout)
   const bool crashed = static_cast<bool>(CrashReport);
@@ -1111,6 +1305,7 @@ void setup() {
   }
   delay(200);  // debounce
   Serial.println("Start");
+  kicker_arm(KICKER);  // charges from here on, not while it waits on the start screen
   display.clearDisplay();  // off while running, see loop()
   display.display();
 }
@@ -1118,7 +1313,8 @@ void setup() {
 void loop() {
   update_gyro_sensor();
   update_ball_data();
-  // update_camera();
+  update_camera();
+  kicker_update();
   if (Serial.available() && Serial.read() == 'd') sendRecording();  // tools/read_runs.py asks with 'd'
   goBehindBall();
   print_motion();  // MOVE: vx vy omega every 50 ms, whatever is driving
@@ -1149,12 +1345,12 @@ void loop() {
     const GoalView& y = goalData.yellow;
     const GoalView& b = goalData.blue;
     Serial.printf("GOAL: linked=%d fps=%u exposure_locked=%d wb_locked=%d"
-                  "  yellow seen=%d angle=%.0f raw=%.1f radius=%.1f pixels=%u"
-                  "  blue seen=%d angle=%.0f raw=%.1f radius=%.1f pixels=%u"
+                  "  yellow seen=%d angle=%.0f raw=%.1f radius=%.1f pixels=%u width=%.0f"
+                  "  blue seen=%d angle=%.0f raw=%.1f radius=%.1f pixels=%u width=%.0f"
                   "  frames=%lu dropped=%lu bytes=%lu rejected=%lu\n",
                   goalData.linked, goalData.fps, goalData.exposureLocked, goalData.whiteBalanceLocked,
-                  y.seen, y.angle, y.rawAngle, y.radius, y.pixels,
-                  b.seen, b.angle, b.rawAngle, b.radius, b.pixels,
+                  y.seen, y.angle, y.rawAngle, y.radius, y.pixels, y.width,
+                  b.seen, b.angle, b.rawAngle, b.radius, b.pixels, b.width,
                   goalData.received, goalData.dropped, goalData.bytes, goalData.rejected);
   }
 }

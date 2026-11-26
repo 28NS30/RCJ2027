@@ -4,43 +4,43 @@
 #include <stdint.h>
 
 constexpr int INTENSITY_BINS = 32;  // directions, the first centred on straight ahead
-constexpr int INTENSITY_LEVELS = 2;  // spins
+constexpr int INTENSITY_LEVELS = 1;  // spins
 // Average over all directions for each spin, farthest first
-constexpr float INTENSITY_TARGET[INTENSITY_LEVELS] = {11.50f, 34.00f};
+constexpr float INTENSITY_TARGET[INTENSITY_LEVELS] = {34.00f};
 // Raw intensity in each direction for each spin
 constexpr float INTENSITY_RAW[INTENSITY_BINS][INTENSITY_LEVELS] = {
-    {10.06f, 16.68f},  // 0 deg
-    {7.00f, 15.72f},  // 11.25 deg
-    {5.70f, 14.24f},  // 22.5 deg
-    {6.29f, 11.99f},  // 33.75 deg
-    {5.97f, 8.63f},  // 45 deg
-    {5.26f, 6.01f},  // 56.25 deg
-    {5.20f, 5.42f},  // 67.5 deg
-    {5.54f, 6.21f},  // 78.75 deg
-    {5.67f, 7.31f},  // 90 deg
-    {5.18f, 6.99f},  // 101.25 deg
-    {5.05f, 6.49f},  // 112.5 deg
-    {5.42f, 6.67f},  // 123.75 deg
-    {5.28f, 7.33f},  // 135 deg
-    {4.83f, 8.51f},  // 146.25 deg
-    {4.81f, 7.92f},  // 157.5 deg
-    {5.10f, 6.27f},  // 168.75 deg
-    {5.13f, 6.09f},  // 180 deg
-    {5.23f, 6.83f},  // 191.25 deg
-    {5.20f, 6.99f},  // 202.5 deg
-    {5.05f, 6.88f},  // 213.75 deg
-    {5.15f, 7.43f},  // 225 deg
-    {4.99f, 7.59f},  // 236.25 deg
-    {4.81f, 6.64f},  // 247.5 deg
-    {5.28f, 6.46f},  // 258.75 deg
-    {5.55f, 6.93f},  // 270 deg
-    {5.03f, 6.18f},  // 281.25 deg
-    {4.85f, 5.38f},  // 292.5 deg
-    {5.49f, 6.02f},  // 303.75 deg
-    {6.00f, 8.57f},  // 315 deg
-    {5.94f, 11.35f},  // 326.25 deg
-    {7.17f, 13.60f},  // 337.5 deg
-    {9.94f, 15.96f},  // 348.75 deg
+    {37.02f},  // 0 deg
+    {34.72f},  // 11.25 deg
+    {32.00f},  // 22.5 deg
+    {29.31f},  // 33.75 deg
+    {26.32f},  // 45 deg
+    {22.44f},  // 56.25 deg
+    {17.99f},  // 67.5 deg
+    {16.12f},  // 78.75 deg
+    {16.41f},  // 90 deg
+    {16.16f},  // 101.25 deg
+    {16.97f},  // 112.5 deg
+    {18.70f},  // 123.75 deg
+    {18.71f},  // 135 deg
+    {18.88f},  // 146.25 deg
+    {21.16f},  // 157.5 deg
+    {23.30f},  // 168.75 deg
+    {23.77f},  // 180 deg
+    {22.91f},  // 191.25 deg
+    {20.57f},  // 202.5 deg
+    {17.87f},  // 213.75 deg
+    {17.73f},  // 225 deg
+    {18.21f},  // 236.25 deg
+    {16.73f},  // 247.5 deg
+    {15.84f},  // 258.75 deg
+    {16.02f},  // 270 deg
+    {15.88f},  // 281.25 deg
+    {18.12f},  // 292.5 deg
+    {22.88f},  // 303.75 deg
+    {26.66f},  // 315 deg
+    {30.59f},  // 326.25 deg
+    {35.10f},  // 337.5 deg
+    {37.47f},  // 348.75 deg
 };
 
 #endif
